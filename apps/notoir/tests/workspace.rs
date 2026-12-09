@@ -623,6 +623,123 @@ fn preview_folder() -> (tempfile::TempDir, PathBuf, common::TestApp) {
     (d, root, app)
 }
 
+fn scrollable_folder() -> (tempfile::TempDir, PathBuf, common::TestApp) {
+    let (d, root) = folder();
+    for i in 0..100 {
+        write(&root, &format!("file{i:03}.md"), "text");
+    }
+    let app = open_ws(&ScriptedDialogs::default(), &root, vec![]);
+    (d, root, app)
+}
+
+#[test]
+fn explorer_visible_selection_preserves_row_position() {
+    let (_d, root, mut app) = scrollable_folder();
+    let before = labelled(&app, "file020.md", false);
+    click_at(&mut app, before, 1);
+    assert_eq!(tabs(&app), vec![("file020.md".to_owned(), true)]);
+    assert_eq!(labelled(&app, "file020.md", false), before);
+
+    // Switching the active document to another visible file also leaves it still.
+    let before = labelled(&app, "file010.md", false);
+    common::run(
+        &mut app,
+        "explorer.open",
+        json!({ "path": root.join("file010.md") }),
+    );
+    common::settle(&mut app);
+    assert_eq!(labelled(&app, "file010.md", false), before);
+}
+
+#[test]
+fn explorer_first_double_click_survives_preview_loading_between_clicks() {
+    let (_d, _root, mut app) = scrollable_folder();
+    let before = labelled(&app, "file020.md", false);
+    let pos = before.center();
+    let mut time = app.harness.ctx.input(|i| i.time);
+    let frame = |app: &mut common::TestApp, time: &mut f64| {
+        *time += 0.01;
+        app.harness.input_mut().time = Some(*time);
+        app.harness.step();
+    };
+    app.harness
+        .input_mut()
+        .events
+        .push(Event::PointerMoved(pos));
+    frame(&mut app, &mut time);
+    for click in 0..2 {
+        for pressed in [true, false] {
+            app.harness.input_mut().events.push(Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::default(),
+            });
+            frame(&mut app, &mut time);
+        }
+        // Complete preview loading and auto-reveal before the second click.
+        for _ in 0..5 {
+            app.harness.state().core.flush_io();
+            frame(&mut app, &mut time);
+        }
+        if click == 0 {
+            assert_eq!(tabs(&app), vec![("file020.md".to_owned(), true)]);
+            assert_eq!(labelled(&app, "file020.md", false), before);
+        }
+    }
+    common::settle(&mut app);
+    assert_eq!(tabs(&app), vec![("file020.md".to_owned(), false)]);
+}
+
+#[test]
+fn explorer_reveals_offscreen_rows_and_keyboard_selection() {
+    let (_d, root, mut app) = scrollable_folder();
+    // Reveal below and then above the viewport through normal active-file changes.
+    for (i, key, next) in [(70, Key::ArrowDown, 71), (10, Key::ArrowUp, 9)] {
+        let name = format!("file{i:03}.md");
+        common::run(
+            &mut app,
+            "explorer.open",
+            json!({ "path": root.join(&name) }),
+        );
+        common::settle(&mut app);
+        let rect = labelled(&app, &name, false);
+        assert!(rect.top() >= 0.0 && rect.bottom() <= 800.0);
+        assert_eq!(
+            app.harness
+                .state()
+                .core
+                .workspace
+                .as_ref()
+                .unwrap()
+                .tree
+                .selected,
+            Some(root.join(&name))
+        );
+
+        app.harness
+            .ctx
+            .memory_mut(|m| m.request_focus(notoir::shell::explorer::tree_id()));
+        app.harness.key_press(key);
+        app.harness.run_steps(2);
+        common::settle(&mut app);
+        let next = format!("file{next:03}.md");
+        assert_eq!(
+            app.harness
+                .state()
+                .core
+                .workspace
+                .as_ref()
+                .unwrap()
+                .tree
+                .selected,
+            Some(root.join(&next))
+        );
+        let rect = labelled(&app, &next, false);
+        assert!(rect.top() >= 0.0 && rect.bottom() <= 800.0);
+    }
+}
+
 // spec 04: "Single-click replaces the preview tab"
 #[test]
 fn single_click_replaces_the_preview_tab() {
