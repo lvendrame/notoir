@@ -49,7 +49,8 @@ pub struct ExplorerNode { pub path: PathBuf, pub name: String, pub kind: NodeKin
   `explorer.showGitIgnored = false`.
 - Rendering is virtualized: only visible rows are laid out (target: 100k-node trees scroll at 60 fps).
 - The tree updates from the file watcher (spec 10): creations, deletions and renames appear without manual refresh.
-- Active file reveal: `explorer.autoReveal = true` selects and scrolls to the active document's node.
+- Active file reveal: `explorer.autoReveal = true` selects the active document's node and scrolls only enough
+  to bring it fully into view. Fully visible rows stay in place, including between the clicks of a double-click.
 - Expanded directories are remembered per workspace (spec 23).
 
 ## Header & Toolbar

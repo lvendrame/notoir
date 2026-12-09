@@ -301,19 +301,26 @@ pub fn show(
     }
     core.explorer_focused = has_focus;
 
-    let mut scroll = egui::ScrollArea::vertical()
+    let scroll = egui::ScrollArea::vertical()
         .id_salt("explorer-scroll")
         .auto_shrink([false, false]);
-    if let Some(i) = scroll_to {
-        let viewport = ui.available_height();
-        scroll = scroll.vertical_scroll_offset((i as f32 * ROW_H - viewport / 2.0).max(0.0));
-    }
     let pointer = ui.input(|i| i.pointer.latest_pos());
     let mut hovered_row: Option<Row> = None;
     let mut list_rect = Rect::NOTHING;
     let total = lines.len();
+    // Set spacing before virtualization too, so its row stride matches the rows.
+    let spacing_y = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
     let out = scroll.show_rows(ui, ROW_H, total, |ui, range| {
-        ui.spacing_mut().item_spacing.y = 0.0;
+        if let Some(i) = scroll_to {
+            // show_rows starts this UI at range.start, even for an offscreen target.
+            let top = ui.max_rect().top() + (i as f32 - range.start as f32) * ROW_H;
+            let target = Rect::from_min_size(
+                Pos2::new(ui.max_rect().left(), top),
+                Vec2::new(ui.available_width(), ROW_H),
+            );
+            ui.scroll_to_rect(target, None);
+        }
         for line in &lines[range] {
             match line {
                 Line::Node(row) => {
@@ -358,6 +365,7 @@ pub fn show(
             }
         }
     });
+    ui.spacing_mut().item_spacing.y = spacing_y;
     list_rect = list_rect.union(out.inner_rect);
     if tree_resp.clicked() {
         tree_resp.request_focus();
