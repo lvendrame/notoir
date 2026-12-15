@@ -9,6 +9,10 @@ fn main() {
         "native/print.c"
     };
     println!("cargo:rerun-if-changed={source}");
+    // Keep the constructor linked and put its archive before the GTK/framework
+    // dependencies. GNU ld's --as-needed otherwise drops GTK before seeing the
+    // helper's references when linking this crate's standalone test binary.
+    println!("cargo:rustc-link-lib=static:+whole-archive=notoir_print");
     let mut build = cc::Build::new();
     build.file(source).cargo_metadata(false);
     if os == "macos" {
@@ -31,7 +35,4 @@ fn main() {
         "cargo:rustc-link-search=native={}",
         std::env::var("OUT_DIR").unwrap()
     );
-    // The helper enters through a native constructor, before Rust main. No
-    // unsafe Rust or exported C ABI is needed; keep the constructor linked.
-    println!("cargo:rustc-link-lib=static:+whole-archive=notoir_print");
 }

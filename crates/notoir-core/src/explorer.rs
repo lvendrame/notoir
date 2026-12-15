@@ -103,7 +103,10 @@ pub struct ExplorerTree {
     root: PathBuf,
     nodes: HashMap<PathBuf, ExplorerNode>,
     expanded: HashSet<PathBuf>,
+    /// Focused row, also used as the target for single-item commands.
     pub selected: Option<PathBuf>,
+    selection: BTreeSet<PathBuf>,
+    anchor: Option<PathBuf>,
 }
 
 impl ExplorerTree {
@@ -135,6 +138,106 @@ impl ExplorerTree {
             nodes,
             expanded,
             selected: None,
+            selection: BTreeSet::new(),
+            anchor: None,
+        }
+    }
+
+    pub fn is_selected(&self, path: &Path) -> bool {
+        self.selection.contains(path)
+    }
+
+    pub fn selection(&self) -> &BTreeSet<PathBuf> {
+        &self.selection
+    }
+
+    pub fn set_selection(&mut self, paths: Vec<PathBuf>, focused: Option<PathBuf>) {
+        self.selection = paths.into_iter().collect();
+        self.selected = focused.or_else(|| self.selection.first().cloned());
+        self.anchor = self.selected.clone();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
+        self.selected = None;
+        self.anchor = None;
+    }
+
+    pub fn select_only(&mut self, path: &Path) {
+        self.selection = BTreeSet::from([path.to_path_buf()]);
+        self.selected = Some(path.to_path_buf());
+        self.anchor = Some(path.to_path_buf());
+    }
+
+    /// Selection gestures use displayed rows, including filtered index rows
+    /// that have not been lazily loaded into the tree yet.
+    pub fn select_row(&mut self, path: &Path, rows: &[Row], toggle: bool, range: bool) {
+        if path == self.root && (toggle || range) {
+            return;
+        }
+        if range {
+            let start = self
+                .anchor
+                .as_ref()
+                .or(self.selected.as_ref())
+                .and_then(|p| rows.iter().position(|r| &r.path == p));
+            let end = rows.iter().position(|r| r.path == path);
+            if let (Some(a), Some(b)) = (start, end) {
+                if !toggle {
+                    self.selection.clear();
+                }
+                self.selection.extend(
+                    rows[a.min(b)..=a.max(b)]
+                        .iter()
+                        .filter(|r| r.path != self.root)
+                        .map(|r| r.path.clone()),
+                );
+                self.selected = Some(path.to_path_buf());
+                return;
+            }
+        }
+        if toggle {
+            self.selection.remove(&self.root);
+            if !self.selection.remove(path) {
+                self.selection.insert(path.to_path_buf());
+            }
+            self.selected = Some(path.to_path_buf());
+            self.anchor = Some(path.to_path_buf());
+        } else {
+            self.select_only(path);
+        }
+    }
+
+    pub fn select_all(&mut self, rows: &[Row]) {
+        self.selection = rows
+            .iter()
+            .filter(|r| r.path != self.root)
+            .map(|r| r.path.clone())
+            .collect();
+        self.selected = rows
+            .iter()
+            .find(|r| r.path != self.root)
+            .map(|r| r.path.clone());
+        self.anchor = self.selected.clone();
+    }
+
+    /// Called when the displayed shape changes, not on every loading frame.
+    pub fn retain_visible_selection(&mut self, rows: &[Row]) {
+        let visible: HashSet<&Path> = rows.iter().map(|r| r.path.as_path()).collect();
+        self.selection.retain(|p| visible.contains(p.as_path()));
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|p| !visible.contains(p.as_path()))
+        {
+            self.selected = self.selection.first().cloned();
+        }
+        if self
+            .anchor
+            .as_ref()
+            .is_some_and(|p| !visible.contains(p.as_path()))
+        {
+            self.anchor = self.selected.clone();
         }
     }
 
@@ -196,7 +299,9 @@ impl ExplorerTree {
             match self.nodes.get_mut(path) {
                 Some(n) if n.info.kind == info.kind => n.info = info,
                 _ => {
-                    self.remove_subtree(path);
+                    if self.nodes.contains_key(path) {
+                        self.remove_subtree(path);
+                    }
                     self.nodes.insert(
                         path.clone(),
                         ExplorerNode {
@@ -237,6 +342,10 @@ impl ExplorerTree {
             }
         }
         self.expanded.remove(path);
+        self.selection.remove(path);
+        if self.anchor.as_deref() == Some(path) {
+            self.anchor = None;
+        }
         if self.selected.as_deref() == Some(path) {
             self.selected = None;
         }
@@ -293,7 +402,7 @@ impl ExplorerTree {
                 need.push(dir.clone());
             }
         }
-        self.selected = Some(path.to_path_buf());
+        self.select_only(path);
         need
     }
 
@@ -343,6 +452,16 @@ impl ExplorerTree {
                 new.join(rest)
             });
         }
+        let remap = |p: PathBuf| match p.strip_prefix(old) {
+            Ok(rest) if rest.as_os_str().is_empty() => new.to_path_buf(),
+            Ok(rest) => new.join(rest),
+            Err(_) => p,
+        };
+        self.selection = std::mem::take(&mut self.selection)
+            .into_iter()
+            .map(remap)
+            .collect();
+        self.anchor = self.anchor.take().map(remap);
         // Keep the parent links valid immediately, including moves between
         // folders; rendering must not depend on a later disk listing.
         if let Some(parent) = old.parent()
@@ -406,6 +525,21 @@ impl ExplorerTree {
             }
         }
     }
+}
+
+/// Filesystem batches operate on each selected subtree only once.
+/// Keep input order; path components are used rather than string prefixes.
+pub fn operation_roots(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let all: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let mut seen = HashSet::new();
+    paths
+        .iter()
+        .filter(|p| {
+            seen.insert((*p).clone())
+                && !p.ancestors().skip(1).any(|ancestor| all.contains(ancestor))
+        })
+        .cloned()
+        .collect()
 }
 
 /// One entry of the background workspace index.
@@ -543,6 +677,76 @@ mod tests {
         rows.iter()
             .map(|r| format!("{}{}", "  ".repeat(r.depth), r.name))
             .collect()
+    }
+
+    #[test]
+    fn selection_toggle_ranges_and_visibility() {
+        let root = PathBuf::from("/ws");
+        let mut tree = ExplorerTree::new(root.clone());
+        tree.set_children(&root, vec![file("a"), file("b"), file("c"), file("d")]);
+        let rows = tree.rows(&RowOptions::default());
+        tree.select_only(&root.join("b"));
+        tree.select_row(&root.join("d"), &rows, false, true);
+        assert_eq!(tree.selection.len(), 3);
+        tree.select_row(&root.join("a"), &rows, false, true);
+        assert_eq!(
+            tree.selection,
+            BTreeSet::from([root.join("a"), root.join("b")])
+        );
+        tree.select_row(&root.join("d"), &rows, true, true);
+        assert_eq!(tree.selection.len(), 4);
+        tree.select_row(&root.join("b"), &rows, true, false);
+        assert!(!tree.is_selected(&root.join("b")));
+        tree.select_row(&root, &rows, true, false);
+        assert!(!tree.is_selected(&root));
+        tree.select_all(&rows);
+        assert_eq!(tree.selection.len(), 4);
+        tree.retain_visible_selection(&rows[..2]);
+        assert_eq!(tree.selection, BTreeSet::from([root.join("a")]));
+        tree.clear_selection();
+        assert!(tree.selection.is_empty());
+        assert!(tree.selected.is_none());
+    }
+
+    #[test]
+    fn selection_tracks_renamed_and_deleted_subtrees() {
+        let root = PathBuf::from("/ws");
+        let mut tree = ExplorerTree::new(root.clone());
+        tree.set_children(&root, vec![dir("src"), file("other")]);
+        tree.set_children(&root.join("src"), vec![file("a")]);
+        tree.set_selection(
+            vec![root.join("src/a"), root.join("other")],
+            Some(root.join("src/a")),
+        );
+        tree.rename(&root.join("src"), &root.join("dest"));
+        assert!(tree.is_selected(&root.join("dest/a")));
+        assert_eq!(tree.selected, Some(root.join("dest/a")));
+        assert_eq!(tree.anchor, tree.selected);
+        tree.set_children(&root, vec![file("other")]);
+        assert_eq!(tree.selection, BTreeSet::from([root.join("other")]));
+        assert!(tree.anchor.is_none());
+    }
+
+    #[test]
+    fn newly_listed_entries_keep_pending_selection() {
+        let root = PathBuf::from("/ws");
+        let mut tree = ExplorerTree::new(root.clone());
+        tree.set_children(&root, vec![file("a")]);
+        tree.set_selection(vec![root.join("a"), root.join("b")], Some(root.join("b")));
+        tree.set_children(&root, vec![file("a"), file("b")]);
+        assert_eq!(tree.selection.len(), 2);
+        assert_eq!(tree.selected, Some(root.join("b")));
+    }
+
+    #[test]
+    fn batch_roots_deduplicate_parents_without_string_prefix_matching() {
+        let paths = ["/ws/docs/a", "/ws/docs", "/ws/docs", "/ws/docs2/a", "/ws/b"]
+            .map(PathBuf::from)
+            .to_vec();
+        assert_eq!(
+            operation_roots(paths),
+            ["/ws/docs", "/ws/docs2/a", "/ws/b"].map(PathBuf::from)
+        );
     }
 
     #[test]

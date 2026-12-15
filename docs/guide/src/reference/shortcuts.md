@@ -9,12 +9,14 @@ Default shortcuts. Linux uses the Windows column, with `Super` in place of `Win`
 | Command | macOS | Windows / Linux | When |
 |---|---|---|---|
 | Close | `⌘W` | `Ctrl+W` |  |
+| Copy | `⌘C` | `Ctrl+C` | `explorerFocus` |
 | Delete | `Delete`, `⌘⌫` | `Delete`, `Ctrl+Backspace` | `explorerFocus`, `explorerFocus` |
 | New File | `⌘N` | `Ctrl+N` |  |
 | New Scratchpad | `⌥⌘N` | `Ctrl+Alt+N` |  |
 | New Window | `⇧⌘N` | `Ctrl+Shift+N` |  |
 | Open File… | `⌘O` | `Ctrl+O` |  |
 | Open Workspace… | `⌘K ⌘O` | `Ctrl+K Ctrl+O` |  |
+| Paste | `⌘V` | `Ctrl+V` | `explorerFocus` |
 | Quit Notoir | `⌘Q` | `Ctrl+Q` |  |
 | Rename… | `F2` | `F2` | `explorerFocus` |
 | Save | `⌘S` | `Ctrl+S` |  |
@@ -38,6 +40,7 @@ Default shortcuts. Linux uses the Windows column, with `Super` in place of `Win`
 | Replace | `⌥⌘F` | `Ctrl+H` |  |
 | Search in Workspace | `⇧⌘F` | `Ctrl+Shift+F` |  |
 | Select All | `⌘A` | `Ctrl+A` | `editorFocus \|\| (worksheetFocus && !worksheetEditing)` |
+| Select All Explorer Items | `⌘A` | `Ctrl+A` | `explorerFocus` |
 | Undo | `⌘Z` | `Ctrl+Z` |  |
 
 ## Selection

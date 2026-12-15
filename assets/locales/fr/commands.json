@@ -204,6 +204,7 @@
     "trustLater": "Plus tard"
   },
   "explorer": {
+    "selectAll": "Sélectionner tous les éléments de l’explorateur",
     "newFile": "Nouveau fichier…",
     "newFolder": "Nouveau dossier…",
     "rename": "Renommer…",

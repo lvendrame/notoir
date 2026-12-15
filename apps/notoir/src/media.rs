@@ -285,6 +285,41 @@ fn images(
     Ok(())
 }
 
+fn stream_decoder(
+    stream: &ffmpeg_next::Stream<'_>,
+) -> Result<ffmpeg_next::codec::decoder::Decoder, String> {
+    let context = ffmpeg_next::codec::context::Context::from_parameters(stream.parameters())
+        .map_err(|e| e.to_string())?;
+    let mut decoder = context.decoder();
+    // Decoders need the packet time base to adjust frame timestamps/durations
+    // when codec priming or trailing padding samples are discarded.
+    decoder.set_packet_time_base(stream.time_base());
+    Ok(decoder)
+}
+
+fn rgba_scaler(
+    format: ffmpeg_next::format::Pixel,
+    width: u32,
+    height: u32,
+) -> Result<ffmpeg_next::software::scaling::Context, String> {
+    use ffmpeg_next::{
+        format::Pixel,
+        software::scaling::{Context, Flags},
+    };
+    // Accurate rounding uses the general conversion pipeline, which supports
+    // all frame sizes without relying on the optional unscaled SIMD converter.
+    Context::get(
+        format,
+        width,
+        height,
+        Pixel::RGBA,
+        width,
+        height,
+        Flags::BILINEAR | Flags::ACCURATE_RND,
+    )
+    .map_err(|e| e.to_string())
+}
+
 fn input(path: &Path, s: &Arc<Shared>) -> Result<ffmpeg_next::format::context::Input, String> {
     let cancel = s.clone();
     let mut options = ffmpeg_next::Dictionary::new();
@@ -353,22 +388,13 @@ fn audiovisual(
     } else {
         stream.start_time() as f64 * time_base
     };
-    let context = f::codec::context::Context::from_parameters(stream.parameters())
+    let mut decoder = stream_decoder(&stream)?
+        .video()
         .map_err(|e| e.to_string())?;
-    let mut decoder = context.decoder().video().map_err(|e| e.to_string())?;
     let (w, h) = (decoder.width(), decoder.height());
     let bytes = checked_bytes(w, h)?;
     let _working = reserve(budget, bytes * 2)?;
-    let mut scaler = f::software::scaling::Context::get(
-        decoder.format(),
-        w,
-        h,
-        f::format::Pixel::RGBA,
-        w,
-        h,
-        f::software::scaling::Flags::BILINEAR,
-    )
-    .map_err(|e| e.to_string())?;
+    let mut scaler = rgba_scaler(decoder.format(), w, h)?;
     {
         let mut i = s.info.lock().unwrap();
         i.size = [w, h];
@@ -549,9 +575,9 @@ fn audio_decode(
     } else {
         stream.start_time() as f64 * time_base
     };
-    let context = f::codec::context::Context::from_parameters(stream.parameters())
+    let mut decoder = stream_decoder(&stream)?
+        .audio()
         .map_err(|e| e.to_string())?;
-    let mut decoder = context.decoder().audio().map_err(|e| e.to_string())?;
     let layout = if decoder.channel_layout().is_empty() {
         f::ChannelLayout::default(decoder.channels() as i32)
     } else {
@@ -1078,6 +1104,43 @@ mod tests {
         let b = w.frames.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(&b.rgba[..4], &[0, 255, 0, 255]);
     }
+    #[test]
+    fn rgba_conversion_preserves_color_alpha_and_unaligned_dimensions() {
+        use ffmpeg_next::{format::Pixel, frame::Video};
+        for (width, height) in [(2, 2), (3, 3), (18, 2), (64, 48)] {
+            for format in [Pixel::YUV420P, Pixel::YUVA420P] {
+                let mut input = Video::new(format, width, height);
+                input.data_mut(0).fill(81);
+                input.data_mut(1).fill(90);
+                input.data_mut(2).fill(240);
+                let alpha = if format == Pixel::YUVA420P {
+                    input.data_mut(3).fill(64);
+                    64
+                } else {
+                    255
+                };
+                let mut output = Video::empty();
+                rgba_scaler(format, width, height)
+                    .unwrap()
+                    .run(&input, &mut output)
+                    .unwrap();
+                for row in 0..height as usize {
+                    let start = row * output.stride(0);
+                    for pixel in output.data(0)[start..start + width as usize * 4]
+                        .as_chunks::<4>()
+                        .0
+                    {
+                        assert!(
+                            pixel[0] >= 250 && pixel[1] <= 5 && pixel[2] <= 5,
+                            "{format:?} {width}x{height}: {pixel:?}"
+                        );
+                        assert_eq!(pixel[3], alpha);
+                    }
+                }
+            }
+        }
+    }
+
     // spec 42: "Video decoding and seeking are asynchronous"
     #[test]
     fn video_decodes_pauses_seeks_and_stops() {
@@ -1139,6 +1202,51 @@ mod tests {
         assert!(w.shared.audio.lock().unwrap().len() <= AUDIO_SAMPLES);
         assert!(!w.shared.playing.load(Ordering::Acquire));
     }
+    #[test]
+    fn aac_padding_keeps_frame_duration_in_the_packet_time_base() {
+        use ffmpeg_next as f;
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/media/video-audio.mp4");
+        let mut input = f::format::input(&path).unwrap();
+        let (index, time_base, expected_duration, mut decoder) = {
+            let stream = input.streams().best(f::media::Type::Audio).unwrap();
+            let decoder = stream_decoder(&stream).unwrap().audio().unwrap();
+            assert_eq!(decoder.packet_time_base(), stream.time_base());
+            (
+                stream.index(),
+                f64::from(stream.time_base()),
+                stream.duration() as f64 * f64::from(stream.time_base()),
+                decoder,
+            )
+        };
+        let mut durations = Vec::new();
+        let mut decoded = f::frame::Audio::empty();
+        for (stream, packet) in input.packets() {
+            if stream.index() != index {
+                continue;
+            }
+            decoder.send_packet(&packet).unwrap();
+            while decoder.receive_frame(&mut decoded).is_ok() {
+                durations.push((decoded.samples(), decoded.rate(), decoded.packet().duration));
+            }
+        }
+        decoder.send_eof().unwrap();
+        while decoder.receive_frame(&mut decoded).is_ok() {
+            durations.push((decoded.samples(), decoded.rate(), decoded.packet().duration));
+        }
+        assert!(!durations.is_empty());
+        let mut presentation_duration = 0.0;
+        for (samples, rate, duration) in durations {
+            assert!(duration > 0);
+            let actual = duration as f64 * time_base;
+            // Older FFmpeg versions can retain the padded decoded samples while
+            // exposing the shorter final presentation duration from the packet.
+            assert!(actual <= samples as f64 / rate as f64 + time_base);
+            presentation_duration += actual;
+        }
+        assert!((presentation_duration - expected_duration).abs() <= time_base);
+    }
+
     #[test]
     fn video_and_audio_finish_together() {
         let (w, _) = worker(

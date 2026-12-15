@@ -1,6 +1,6 @@
 //! Workspace and Explorer commands (docs/specs/07, 08). Explorer commands take
-//! an optional `{ "path": "…" }` (context menus pass the clicked entry); without
-//! one they act on the selected entry.
+//! an optional `{ "path": "…" }`; batch actions also accept `{ "paths": ["…"] }`.
+//! Explicit arguments take precedence over the interactive selection.
 
 use std::path::{Path, PathBuf};
 
@@ -72,11 +72,13 @@ pub(super) fn specs(out: &mut Specs) {
     );
     out.push(
         CommandSpec::new("explorer.copy", Category::File, copy)
+            .keys([k("Mod+C").when(tree)])
             .when(ws)
             .expect("valid"),
     );
     out.push(
         CommandSpec::new("explorer.paste", Category::File, paste)
+            .keys([k("Mod+V").when(tree)])
             .when(ws)
             .expect("valid"),
     );
@@ -152,6 +154,29 @@ pub(super) fn specs(out: &mut Specs) {
         CommandSpec::new("explorer.revealActive", Category::View, reveal_active)
             .when("hasActiveEditor && hasWorkspace")
             .expect("valid"),
+    );
+    out.push(
+        CommandSpec::new(
+            "explorer.selectAll",
+            Category::Edit,
+            |core: &mut AppCore, _| {
+                if let Some(ws) = core.workspace.as_mut() {
+                    let opts = ws.row_options(&core.settings);
+                    let rows = if ws.filter_open && !ws.filter.trim().is_empty() {
+                        notoir_core::explorer::filter_rows(
+                            &ws.root, &ws.name, &ws.index, &ws.filter, &opts,
+                        )
+                    } else {
+                        ws.tree.rows(&opts)
+                    };
+                    ws.tree.select_all(&rows);
+                }
+                CommandOutcome::Done
+            },
+        )
+        .keys([k("Mod+A").when(tree)])
+        .when(ws)
+        .expect("valid"),
     );
     out.push(CommandSpec::new("explorer.drop", Category::File, drop).hidden());
 }
@@ -239,59 +264,74 @@ fn entry(core: &AppCore, inv: &CommandInvocation) -> Option<PathBuf> {
 }
 
 fn rename(core: &mut AppCore, inv: &CommandInvocation) -> CommandOutcome {
-    if let Some(path) = entry(core, inv) {
+    if core.explorer_targets(inv).len() == 1
+        && let Some(path) = core.explorer_entries(inv).into_iter().next()
+    {
         core.begin_edit(EditKind::Rename { path });
     }
     CommandOutcome::Done
 }
 
 fn duplicate(core: &mut AppCore, inv: &CommandInvocation) -> CommandOutcome {
-    if let Some(path) = entry(core, inv) {
-        core.duplicate_path(path);
+    let paths = core.explorer_entries(inv);
+    if !paths.is_empty() {
+        core.duplicate_paths(paths);
     }
     CommandOutcome::Done
 }
 
 fn delete(core: &mut AppCore, inv: &CommandInvocation) -> CommandOutcome {
-    if let Some(path) = entry(core, inv) {
-        core.request_delete(vec![path]);
-    }
+    core.request_delete(core.explorer_entries(inv));
     CommandOutcome::Done
 }
 
 fn copy(core: &mut AppCore, inv: &CommandInvocation) -> CommandOutcome {
-    if let Some(path) = entry(core, inv) {
-        core.effects
-            .push(Effect::CopyText(path.display().to_string()));
+    let paths = core.explorer_entries(inv);
+    if !paths.is_empty() {
+        core.effects.push(Effect::CopyText(
+            paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ));
         if let Some(ws) = core.workspace.as_mut() {
-            ws.clipboard = Some(path);
+            ws.clipboard = Some(paths);
         }
     }
     CommandOutcome::Done
 }
 
 fn paste(core: &mut AppCore, inv: &CommandInvocation) -> CommandOutcome {
-    let src = core.workspace.as_ref().and_then(|w| w.clipboard.clone());
-    if let (Some(src), Some(dir)) = (src, target_dir(core, inv)) {
-        core.transfer_into(vec![src], dir, true);
+    let srcs = core.workspace.as_ref().and_then(|w| w.clipboard.clone());
+    if let (Some(srcs), Some(dir)) = (srcs, target_dir(core, inv)) {
+        core.transfer_into(srcs, dir, true);
     }
     CommandOutcome::Done
 }
 
 fn copy_path(core: &mut AppCore, inv: &CommandInvocation) -> CommandOutcome {
-    if let Some(path) = core.explorer_target(inv) {
-        core.effects
-            .push(Effect::CopyText(path.display().to_string()));
+    let paths = core.explorer_targets(inv);
+    if !paths.is_empty() {
+        core.effects.push(Effect::CopyText(
+            paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ));
     }
     CommandOutcome::Done
 }
 
 fn copy_relative_path(core: &mut AppCore, inv: &CommandInvocation) -> CommandOutcome {
-    if let Some(rel) = core
-        .explorer_target(inv)
-        .and_then(|p| core.workspace.as_ref()?.relative(&p))
-    {
-        core.effects.push(Effect::CopyText(rel));
+    let paths: Vec<_> = core
+        .explorer_targets(inv)
+        .iter()
+        .filter_map(|p| core.workspace.as_ref()?.relative(p))
+        .collect();
+    if !paths.is_empty() {
+        core.effects.push(Effect::CopyText(paths.join("\n")));
     }
     CommandOutcome::Done
 }
@@ -331,8 +371,10 @@ fn open_entry(core: &mut AppCore, inv: &CommandInvocation) -> CommandOutcome {
     let Some(path) = core.explorer_target(inv) else {
         return bad_args(inv);
     };
-    if let Some(ws) = core.workspace.as_mut() {
-        ws.tree.selected = Some(path.clone());
+    if let Some(ws) = core.workspace.as_mut()
+        && (!ws.tree.is_selected(&path) || ws.tree.selection().len() <= 1)
+    {
+        ws.tree.select_only(&path);
     }
     let keep_focus = inv
         .args

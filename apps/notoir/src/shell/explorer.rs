@@ -25,10 +25,12 @@ const INDENT: f32 = 12.0;
 /// Explorer state that lives with the UI (drag, focus).
 #[derive(Default)]
 pub struct ExplorerUi {
-    /// A tree entry being dragged (into a folder or onto an editor group).
-    pub drag: Option<PathBuf>,
+    /// Selected entries being dragged into a folder or onto an editor group.
+    pub drag: Option<Vec<PathBuf>>,
     /// Folder under the pointer while dragging (drop target highlight).
     drop_dir: Option<PathBuf>,
+    rows: Vec<Row>,
+    visibility: Option<(String, bool, bool)>,
 }
 
 pub fn tree_id() -> egui::Id {
@@ -102,6 +104,30 @@ pub fn more_menu_items() -> Vec<MenuItem> {
 }
 
 fn context_items(core: &AppCore, row: &Row) -> Vec<MenuItem> {
+    if let Some(ws) = &core.workspace
+        && ws.tree.is_selected(&row.path)
+        && ws.tree.selection().len() > 1
+    {
+        let paths: Vec<_> = core.explorer_targets(&CommandInvocation::new(
+            "explorer.copy",
+            InvocationSource::Internal,
+        ));
+        return [
+            "explorer.duplicate",
+            "explorer.delete",
+            "explorer.copy",
+            "explorer.copyPath",
+            "explorer.copyRelativePath",
+        ]
+        .into_iter()
+        .map(|id| MenuItem::Command {
+            id,
+            args: json!({ "paths": paths }),
+            label: None,
+            checked: None,
+        })
+        .collect();
+    }
     let args = json!({ "path": row.path.to_string_lossy() });
     let item = |id: &'static str| MenuItem::Command {
         id,
@@ -165,6 +191,7 @@ fn context_items(core: &AppCore, row: &Row) -> Vec<MenuItem> {
                     item("explorer.rename"),
                     item("explorer.duplicate"),
                     item("explorer.delete"),
+                    item("explorer.copy"),
                     MenuItem::Separator,
                 ]);
             }
@@ -246,13 +273,29 @@ pub fn show(
         ui.add_space(4.0);
     }
 
-    let ws = core.workspace.as_ref().expect("checked");
+    let ws = core.workspace.as_mut().expect("checked");
     let filtering = ws.filter_open && !ws.filter.trim().is_empty();
     let rows = if filtering {
         filter_rows(&ws.root, &ws.name, &ws.index, &ws.filter, &opts)
     } else {
         ws.tree.rows(&opts)
     };
+    let visibility = (ws.filter.clone(), opts.show_hidden, opts.show_ignored);
+    let changed_filter = state.visibility.as_ref().is_some_and(|v| v != &visibility);
+    let collapsed_paths: std::collections::HashSet<&PathBuf> = rows
+        .iter()
+        .filter(|r| r.kind == NodeKind::Dir && !r.expanded)
+        .map(|r| &r.path)
+        .collect();
+    let collapsed = state
+        .rows
+        .iter()
+        .any(|old| old.expanded && collapsed_paths.contains(&old.path));
+    if changed_filter || collapsed {
+        ws.tree.retain_visible_selection(&rows);
+    }
+    state.visibility = Some(visibility);
+    state.rows.clone_from(&rows);
     let mut lines: Vec<Line> = Vec::with_capacity(rows.len() + 1);
     let new_in = match ws.edit.as_ref().map(|e| &e.kind) {
         Some(EditKind::NewFile { dir, .. }) => Some((dir.clone(), false)),
@@ -329,7 +372,9 @@ pub fn show(
                         kit,
                         core,
                         row,
-                        selected.as_ref() == Some(&row.path),
+                        core.workspace
+                            .as_ref()
+                            .is_some_and(|w| w.tree.is_selected(&row.path)),
                         dim_ignored,
                         state,
                         actions,
@@ -411,7 +456,7 @@ pub fn show(
         });
         if resp.clicked() {
             if let Some(ws) = core.workspace.as_mut() {
-                ws.tree.selected = None;
+                ws.tree.clear_selection();
             }
             ui.memory_mut(|m| m.request_focus(tree_id()));
         }
@@ -620,43 +665,69 @@ fn node_row(
         );
     }
     // The row label for accessibility and tests.
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &row.name));
+    resp.widget_info(|| {
+        let mut info =
+            egui::WidgetInfo::labeled(egui::WidgetType::SelectableLabel, true, &row.name);
+        info.selected = Some(selected);
+        info
+    });
 
+    let modifiers = ui.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                egui::Event::PointerButton { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or(i.modifiers)
+    });
+    let toggle = if core.platform == notoir_core::keymap::Platform::Mac {
+        modifiers.mac_cmd
+    } else {
+        modifiers.ctrl
+    };
+    let modified = toggle || modifiers.shift;
     if resp.clicked() && !renaming {
         ui.memory_mut(|m| m.request_focus(tree_id()));
-        match row.kind {
-            NodeKind::Dir => core.toggle_dir(&row.path),
-            NodeKind::File => {
-                if let Some(ws) = core.workspace.as_mut() {
-                    ws.tree.selected = Some(row.path.clone());
-                }
-                cmd(
+        if let Some(ws) = core.workspace.as_mut() {
+            ws.tree
+                .select_row(&row.path, &state.rows, toggle, modifiers.shift);
+        }
+        if !modified {
+            match row.kind {
+                NodeKind::Dir => core.toggle_dir(&row.path),
+                NodeKind::File => cmd(
                     actions,
                     "explorer.open",
                     json!({
-                        "path": row.path.to_string_lossy(),
-                        "preserveFocus": true,
-                        "preview": true,
+                        "path": row.path, "preserveFocus": true, "preview": true,
                     }),
-                );
+                ),
             }
         }
     }
-    if resp.double_clicked() && row.kind == NodeKind::File && !renaming {
-        cmd(
-            actions,
-            "explorer.open",
-            json!({ "path": row.path.to_string_lossy() }),
-        );
+    if resp.double_clicked() && row.kind == NodeKind::File && !renaming && !modified {
+        cmd(actions, "explorer.open", json!({ "path": row.path }));
     }
-    if resp.secondary_clicked()
-        && let Some(ws) = core.workspace.as_mut()
-    {
-        ws.tree.selected = Some(row.path.clone());
+    if resp.secondary_clicked() {
+        ui.memory_mut(|m| m.request_focus(tree_id()));
+        if let Some(ws) = core.workspace.as_mut()
+            && !ws.tree.is_selected(&row.path)
+        {
+            ws.tree.select_only(&row.path);
+        }
     }
     let is_root = core.workspace.as_ref().is_some_and(|w| w.root == row.path);
     if resp.drag_started() && !is_root && !renaming {
-        state.drag = Some(row.path.clone());
+        ui.memory_mut(|m| m.request_focus(tree_id()));
+        if let Some(ws) = core.workspace.as_mut()
+            && !ws.tree.is_selected(&row.path)
+        {
+            ws.tree.select_only(&row.path);
+        }
+        let inv = CommandInvocation::new("explorer.copy", InvocationSource::Internal);
+        state.drag = Some(core.explorer_targets(&inv));
     }
     resp
 }
@@ -752,6 +823,18 @@ fn keyboard(ui: &mut egui::Ui, core: &mut AppCore, lines: &[Line], actions: &mut
     if rows.is_empty() || core.workspace.as_ref().is_some_and(|w| w.edit.is_some()) {
         return;
     }
+    let (copy, paste) = ui.input(|i| {
+        (
+            i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+            i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
+        )
+    });
+    if copy {
+        cmd(actions, "explorer.copy", json!({}));
+    }
+    if paste {
+        cmd(actions, "explorer.paste", json!({}));
+    }
     let (up, down, left, right, enter, typed) = ui.input(|i| {
         let typed: String = if i.modifiers.command || i.modifiers.ctrl || i.modifiers.alt {
             String::new()
@@ -783,9 +866,11 @@ fn keyboard(ui: &mut egui::Ui, core: &mut AppCore, lines: &[Line], actions: &mut
     let idx = selected
         .as_ref()
         .and_then(|s| rows.iter().position(|r| &r.path == s));
+    let shift = ui.input(|i| i.modifiers.shift);
     let select = |core: &mut AppCore, p: &Path| {
         if let Some(ws) = core.workspace.as_mut() {
-            ws.tree.selected = Some(p.to_path_buf());
+            let visible: Vec<Row> = rows.iter().map(|r| (*r).clone()).collect();
+            ws.tree.select_row(p, &visible, false, shift);
             ws.scroll_to_selected = true;
         }
     };
@@ -875,7 +960,7 @@ fn drag_and_drop(
         ui.ctx().input_mut(|i| i.raw.dropped_files.clear());
     }
 
-    let Some(src) = state.drag.clone() else {
+    let Some(srcs) = state.drag.clone() else {
         state.drop_dir = None;
         return;
     };
@@ -893,10 +978,14 @@ fn drag_and_drop(
                 egui::Order::Tooltip,
                 egui::Id::new("explorer-drag"),
             ));
-            let name = src
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            let name = if srcs.len() == 1 {
+                srcs[0]
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                t!("explorer:dragItems", count = srcs.len())
+            };
             painter.text(
                 p + Vec2::new(14.0, 8.0),
                 egui::Align2::LEFT_TOP,
@@ -914,7 +1003,7 @@ fn drag_and_drop(
             cmd(
                 actions,
                 "explorer.drop",
-                json!({ "srcs": [src.to_string_lossy()], "dir": dir.to_string_lossy(), "copy": alt }),
+                json!({ "srcs": srcs, "dir": dir, "copy": alt }),
             );
         }
         state.drag = None;

@@ -204,6 +204,7 @@
     "trustLater": "Şimdi Değil"
   },
   "explorer": {
+    "selectAll": "Gezgindeki tüm öğeleri seç",
     "newFile": "Yeni Dosya…",
     "newFolder": "Yeni Klasör…",
     "rename": "Yeniden Adlandır…",

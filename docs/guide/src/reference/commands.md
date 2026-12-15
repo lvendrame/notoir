@@ -17,7 +17,7 @@ Every built-in command. Menus, the toolbar, shortcuts, the [command palette](../
 | Close Tabs to the Right | `file.closeToRight` |  |  |
 | Close Workspace | `workspace.close` |  |  |
 | Collapse All | `explorer.collapseAll` |  |  |
-| Copy | `explorer.copy` |  |  |
+| Copy | `explorer.copy` | `⌘C` | `Ctrl+C` |
 | Copy Path | `explorer.copyPath` |  |  |
 | Copy Path | `file.copyPath` |  |  |
 | Copy Path *(hidden)* | `search.copyPath` |  |  |
@@ -44,7 +44,7 @@ Every built-in command. Menus, the toolbar, shortcuts, the [command palette](../
 | Open Workspace… | `workspace.open` | `⌘K ⌘O` | `Ctrl+K Ctrl+O` |
 | Open from URL… | `file.openFromUrl` |  |  |
 | Open to the Side | `explorer.openToSide` |  |  |
-| Paste | `explorer.paste` |  |  |
+| Paste | `explorer.paste` | `⌘V` | `Ctrl+V` |
 | Pin Recent Item *(hidden)* | `file.pinRecent` |  |  |
 | Pin Recent Workspace *(hidden)* | `workspace.pinRecent` |  |  |
 | Print… | `file.print` |  |  |
@@ -102,6 +102,7 @@ Every built-in command. Menus, the toolbar, shortcuts, the [command palette](../
 | Replace All in Workspace | `search.replaceAll` |  |  |
 | Search in Workspace | `search.workspace` | `⇧⌘F` | `Ctrl+Shift+F` |
 | Select All | `edit.selectAll` | `⌘A` | `Ctrl+A` |
+| Select All Explorer Items | `explorer.selectAll` | `⌘A` | `Ctrl+A` |
 | Sort Lines Ascending | `edit.sortLines` |  |  |
 | Sort Lines Descending | `edit.sortLinesDescending` |  |  |
 | Toggle Find in Selection | `edit.toggleFindInSelection` |  |  |

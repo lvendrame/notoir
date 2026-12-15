@@ -204,6 +204,7 @@
     "trustLater": "Niet nu"
   },
   "explorer": {
+    "selectAll": "Alle Verkenner-items selecteren",
     "newFile": "Nieuw bestand…",
     "newFolder": "Nieuwe map…",
     "rename": "Naam wijzigen…",

@@ -1,3 +1,7 @@
 /target
 *.DS_Store
 /docs/guide/book
+
+# Python verification and development helpers
+__pycache__/
+*.pyc

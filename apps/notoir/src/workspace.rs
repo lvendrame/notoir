@@ -71,11 +71,26 @@ pub struct OpOutcome {
     pub open: Option<PathBuf>,
     /// Select this path afterwards.
     pub select: Option<PathBuf>,
+    /// Batch result paths, including sources whose operation failed.
+    pub selection: Option<Vec<PathBuf>>,
     pub undo: Option<UndoOp>,
     /// Error message key + detail.
     pub error: Option<(String, String)>,
     /// Trash failed for these: offer permanent deletion.
     pub trash_failed: Vec<PathBuf>,
+}
+
+impl OpOutcome {
+    fn add_error(&mut self, path: &Path, error: &impl std::fmt::Display) {
+        let detail = format!("{}: {error}", path.display());
+        match &mut self.error {
+            Some((_, details)) => {
+                details.push('\n');
+                details.push_str(&detail);
+            }
+            None => self.error = Some(("notifications:fileOpFailed".into(), detail)),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -120,7 +135,7 @@ pub struct Workspace {
     pub filter_focus: bool,
     pub edit: Option<InlineEdit>,
     /// Explorer Copy: pasted into the selected folder.
-    pub clipboard: Option<PathBuf>,
+    pub clipboard: Option<Vec<PathBuf>>,
     pub last_op: Option<UndoOp>,
     /// Path to select once its parent directories are listed.
     pub pending_reveal: Option<PathBuf>,
@@ -162,9 +177,19 @@ impl Workspace {
 
     /// The folder new entries go into for a selection.
     pub fn target_dir(&self, path: Option<&Path>) -> PathBuf {
-        match path.and_then(|p| self.tree.node(p)) {
-            Some(n) if n.info.kind == NodeKind::Dir => n.path.clone(),
-            Some(n) => n.path.parent().map_or(self.root.clone(), Path::to_path_buf),
+        let Some(path) = path else {
+            return self.root.clone();
+        };
+        let kind = self.tree.node(path).map(|n| n.info.kind).or_else(|| {
+            let relative = self.relative(path)?;
+            self.index
+                .iter()
+                .find(|entry| entry.rel == relative)
+                .map(|entry| entry.kind)
+        });
+        match kind {
+            Some(NodeKind::Dir) => path.to_path_buf(),
+            Some(NodeKind::File) => path.parent().map_or(self.root.clone(), Path::to_path_buf),
             None => self.root.clone(),
         }
     }
@@ -575,7 +600,13 @@ impl AppCore {
                 self.expand_pending_children(&dir);
                 let ws = self.workspace.as_mut().expect("checked");
                 if let Some(p) = ws.pending_reveal.clone() {
+                    let selection = ws.tree.selection().clone();
+                    let focused = ws.tree.selected.clone();
                     self.reveal_in_explorer(&p, true);
+                    if let Some(ws) = self.workspace.as_mut() {
+                        ws.tree
+                            .set_selection(selection.into_iter().collect(), focused);
+                    }
                 }
             }
             WsEvent::Indexed { entries, truncated } => {
@@ -699,7 +730,7 @@ impl AppCore {
         let Some(ws) = self.workspace.as_mut() else {
             return;
         };
-        ws.tree.selected = Some(dir.to_path_buf());
+        ws.tree.select_only(dir);
         if ws.tree.toggle(dir) {
             self.request_listing(dir);
         }
@@ -765,7 +796,13 @@ impl AppCore {
 
     /// `explorer.autoReveal`: follows the active document.
     pub fn auto_reveal(&mut self, doc: Option<DocumentId>) {
-        if !self.settings.bool("explorer.autoReveal", None) {
+        if !self.settings.bool("explorer.autoReveal", None)
+            || (self.explorer_focused
+                && self
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|w| w.tree.selection().len() > 1))
+        {
             return;
         }
         if let Some(path) = doc
@@ -954,14 +991,27 @@ impl AppCore {
         });
     }
 
-    pub fn duplicate_path(&mut self, path: PathBuf) {
+    pub fn duplicate_paths(&mut self, paths: Vec<PathBuf>) {
         self.run_op(move || {
-            fs_ops::duplicate(&path).map(|copy| OpOutcome {
-                created: vec![copy.clone()],
-                select: Some(copy.clone()),
-                undo: Some(UndoOp::Created(vec![copy])),
-                ..Default::default()
-            })
+            let mut out = OpOutcome::default();
+            let mut selected = Vec::new();
+            for path in paths {
+                match fs_ops::duplicate(&path) {
+                    Ok(copy) => {
+                        selected.push(copy.clone());
+                        out.created.push(copy);
+                    }
+                    Err(e) => {
+                        selected.push(path.clone());
+                        out.add_error(&path, &e);
+                    }
+                }
+            }
+            if !out.created.is_empty() {
+                out.undo = Some(UndoOp::Created(out.created.clone()));
+            }
+            out.selection = Some(selected);
+            Ok(out)
         });
     }
 
@@ -978,40 +1028,38 @@ impl AppCore {
     pub(crate) fn delete_paths(&mut self, paths: Vec<PathBuf>, permanent: bool) {
         let dialogs = self.files.dialogs.clone();
         self.run_op(move || {
-            if permanent {
-                for p in &paths {
+            let mut out = OpOutcome::default();
+            for p in paths {
+                let result = if permanent {
                     if p.is_dir() {
-                        std::fs::remove_dir_all(p)?;
+                        std::fs::remove_dir_all(&p)
                     } else {
-                        std::fs::remove_file(p)?;
+                        std::fs::remove_file(&p)
+                    }
+                    .map_err(|e| e.to_string())
+                } else {
+                    dialogs.trash(std::slice::from_ref(&p))
+                };
+                match result {
+                    Ok(()) => out.removed.push(p),
+                    Err(e) if permanent => out.add_error(&p, &e),
+                    Err(e) => {
+                        tracing::warn!(path = %p.display(), error = %e, "move to trash failed");
+                        out.trash_failed.push(p);
                     }
                 }
-                return Ok(OpOutcome {
-                    removed: paths,
-                    ..Default::default()
-                });
             }
-            Ok(match dialogs.trash(&paths) {
-                Ok(()) => OpOutcome {
-                    removed: paths,
-                    ..Default::default()
-                },
-                Err(e) => {
-                    tracing::warn!(error = %e, "move to trash failed");
-                    OpOutcome {
-                        trash_failed: paths,
-                        ..Default::default()
-                    }
-                }
-            })
+            Ok(out)
         });
     }
 
     /// Moves (or copies) `srcs` into folder `dir` (Explorer drag and drop,
     /// Paste, OS drops).
     pub fn transfer_into(&mut self, srcs: Vec<PathBuf>, dir: PathBuf, copy: bool) {
+        let srcs = notoir_core::explorer::operation_roots(srcs);
         self.run_op(move || {
             let mut out = OpOutcome::default();
+            let mut selected = Vec::new();
             let mut pairs = Vec::new();
             for s in &srcs {
                 let r = if copy {
@@ -1020,24 +1068,23 @@ impl AppCore {
                     fs_ops::move_into(s, &dir)
                 };
                 match r {
-                    Ok(t) if t == *s => {}
+                    Ok(t) if t == *s => selected.push(t),
                     Ok(t) => {
                         if copy {
                             out.created.push(t.clone());
                         } else {
                             out.renamed.push((s.clone(), t.clone()));
                         }
-                        pairs.push((s.clone(), t.clone()));
-                        out.select = Some(t);
+                        selected.push(t.clone());
+                        pairs.push((s.clone(), t));
                     }
                     Err(e) => {
-                        out.error = Some((
-                            "notifications:fileOpFailed".into(),
-                            format!("{}: {e}", s.display()),
-                        ));
+                        selected.push(s.clone());
+                        out.add_error(s, &e);
                     }
                 }
             }
+            out.selection = Some(selected);
             if !pairs.is_empty() {
                 out.undo = Some(if copy {
                     UndoOp::Created(pairs.into_iter().map(|(_, t)| t).collect())
@@ -1052,7 +1099,7 @@ impl AppCore {
     /// Drop of tree items onto a folder: confirms first when
     /// `explorer.confirmDragAndDrop` is on (copies never ask).
     pub fn request_transfer(&mut self, srcs: Vec<PathBuf>, dir: PathBuf, copy: bool) {
-        let srcs: Vec<PathBuf> = srcs
+        let srcs: Vec<PathBuf> = notoir_core::explorer::operation_roots(srcs)
             .into_iter()
             .filter(|s| copy || (s.parent() != Some(dir.as_path()) && !dir.starts_with(s)))
             .collect();
@@ -1085,8 +1132,10 @@ impl AppCore {
                 self.run_op(move || {
                     let mut out = OpOutcome::default();
                     for (from, to) in pairs {
-                        fs_ops::rename(&to, &from)?;
-                        out.renamed.push((to, from));
+                        match fs_ops::rename(&to, &from) {
+                            Ok(()) => out.renamed.push((to, from)),
+                            Err(e) => out.add_error(&to, &e),
+                        }
                     }
                     Ok(out)
                 });
@@ -1151,6 +1200,15 @@ impl AppCore {
         if let Some(sel) = &out.select {
             self.reveal_in_explorer(sel, true);
         }
+        if let Some(paths) = out.selection {
+            for path in &paths {
+                self.reveal_in_explorer(path, true);
+            }
+            if let Some(ws) = self.workspace.as_mut() {
+                let focused = paths.first().cloned();
+                ws.tree.set_selection(paths, focused);
+            }
+        }
         if let Some(path) = &out.open {
             self.open_path(path, crate::files::OpenAt::default());
         }
@@ -1167,6 +1225,57 @@ impl AppCore {
                 now,
             );
         }
+    }
+
+    /// Explicit arguments never inherit the interactive multi-selection.
+    pub fn explorer_targets(&self, inv: &CommandInvocation) -> Vec<PathBuf> {
+        if let Some(paths) = inv.args.get("paths").and_then(|v| v.as_array()) {
+            return paths
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(PathBuf::from)
+                .collect();
+        }
+        if let Some(path) = inv.args.get("path").and_then(|v| v.as_str()) {
+            return vec![PathBuf::from(path)];
+        }
+        let Some(ws) = &self.workspace else {
+            return Vec::new();
+        };
+        let rows = if ws.filter_open && !ws.filter.trim().is_empty() {
+            notoir_core::explorer::filter_rows(
+                &ws.root,
+                &ws.name,
+                &ws.index,
+                &ws.filter,
+                &ws.row_options(&self.settings),
+            )
+        } else {
+            ws.tree.rows(&ws.row_options(&self.settings))
+        };
+        rows.into_iter()
+            .filter(|r| ws.tree.is_selected(&r.path))
+            .map(|r| r.path)
+            .collect()
+    }
+
+    /// Normalize filesystem batches without following symlinks.
+    pub fn explorer_entries(&self, inv: &CommandInvocation) -> Vec<PathBuf> {
+        let Some(ws) = &self.workspace else {
+            return Vec::new();
+        };
+        let paths: Vec<_> = self
+            .explorer_targets(inv)
+            .into_iter()
+            .filter(|p| {
+                p != &ws.root
+                    && ws.contains(p)
+                    && !p
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+            })
+            .collect();
+        notoir_core::explorer::operation_roots(paths)
     }
 
     /// Paths for Explorer commands: the `path` argument, else the selection.

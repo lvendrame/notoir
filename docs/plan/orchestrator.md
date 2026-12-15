@@ -196,3 +196,16 @@ Final verification: formatting and workspace Clippy with warnings denied pass; t
 passes 942 tests (6 ignored). All 8 final association regressions and documentation/context-help checks
 pass after the external-change and missing-replacement refinements. Desktop/narrow references in all
 three themes are saved in `docs/design/file-associations-*.png`.
+
+### Explorer multi-selection follow-up
+
+Spec 07: Ctrl/Cmd-click toggles, Shift-click and Shift+arrows select ranges, and Explorer-focused
+Select All, copy/paste, context menus and drags use the selection. Batch move/copy, duplicate and
+trash deletion normalize selected subtrees, preserve open buffers, and group successful changes for undo.
+Selection and drag references in all three themes are saved in `docs/design/explorer-selection-*.png`
+and `docs/design/explorer-drag-*.png`. Verification also fixes GTK archive/dependency link order,
+uses accurate RGBA conversion with color/alpha/unaligned-frame regressions, and updates vulnerable/yanked
+locked dependencies. `python3 scripts/verify.py` runs the host-specific platform matrix and records full
+logs, tool versions, diagnostics and ignored tests under `target/verification/`; its generated report
+and exact-SHA CI results determine whether the push gate is satisfied. The runner has subprocess,
+version, PATH, partial-report and source-consistency regressions. See `docs/verification.md`.

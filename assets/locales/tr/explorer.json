@@ -1,4 +1,5 @@
 {
+  "dragItems": "{{count}} öğe",
   "filterHint": "Dosyaları filtrele…",
   "sortOrder": "Sıralama",
   "sort": {

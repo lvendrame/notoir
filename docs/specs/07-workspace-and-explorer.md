@@ -1,6 +1,6 @@
 # 07 — Workspace & Explorer
 
-**Status:** Partial — workspace open/close/replace prompt, `.notoir/settings.toml` with trust, lazy Explorer tree (sorting, hidden/ignored/excluded, filter over the background index, keyboard, auto-reveal), file operations (new, rename incl. case-only, duplicate, delete to trash with permanent fallback, copy/paste, drag move/copy, OS drops, undo), file watching of the tree (M7). Restoring tabs/layout/expanded folders per workspace (M8). Git decorations with folder dots and deleted counts, Git › submenu (M18), Compare items (M17), Find in Folder (M11). Later: Open Editors section and multi-selection
+**Status:** Partial — workspace open/close/replace prompt, `.notoir/settings.toml` with trust, lazy Explorer tree (sorting, hidden/ignored/excluded, filter over the background index, keyboard, auto-reveal), file operations (new, rename incl. case-only, duplicate, delete to trash with permanent fallback, copy/paste, drag move/copy, OS drops, undo), file watching of the tree (M7). Restoring tabs/layout/expanded folders per workspace (M8). Git decorations with folder dots and deleted counts, Git › submenu (M18), Compare items (M17), Find in Folder (M11). Multi-selection and batch operations. Later: Open Editors section
 
 ## Purpose
 
@@ -52,6 +52,20 @@ pub struct ExplorerNode { pub path: PathBuf, pub name: String, pub kind: NodeKin
 - Active file reveal: `explorer.autoReveal = true` selects the active document's node and scrolls only enough
   to bring it fully into view. Fully visible rows stay in place, including between the clicks of a double-click.
 - Expanded directories are remembered per workspace (spec 23).
+
+## Selection and batch actions
+
+- Ctrl-click (Cmd-click on macOS) toggles entries; Shift-click selects a range in displayed order.
+  Ctrl/Cmd+Shift-click adds a range. Modified clicks do not open files or toggle folders.
+- Shift+Up/Down extends selection. Ctrl/Cmd+A selects displayed entries except the workspace root while Explorer has focus.
+- Right-click and drag preserve an existing selection. Clicking another entry selects it alone; empty space clears selection.
+- Delete, duplicate, copy/paste, path copying and drag move/copy apply to the selection. Copy Paths uses one path per line.
+  Rename and compare remain single-item actions. Copy/paste shortcuts apply while Explorer has focus.
+- Selected parent folders include their contents once; explicitly selected descendants are not processed twice.
+  The workspace root cannot be changed by batch operations. Selection is transient and follows renames/deletions;
+  filtering or collapsing removes selections that become hidden.
+- Batch operations run on the worker queue. Move/delete ask once; successful move/copy/duplicate results share one undo entry.
+  Partial failures report the affected paths and retain successful outcomes. Automatic reveal preserves an Explorer-focused multi-selection.
 
 ## Header & Toolbar
 
@@ -170,6 +184,32 @@ Feature: Workspace opening
     And a notice offers "Trust Workspace"
 
 Feature: Explorer
+
+  Scenario: Select multiple Explorer entries
+    Given the Explorer lists three files
+    When the user Ctrl-clicks two files and right-clicks a selected file
+    Then both files stay selected without opening previews
+    When the user Shift-clicks across the displayed files
+    Then the contiguous range is selected
+    When the user Ctrl-clicks a selected file
+    Then that file is deselected
+
+  Scenario: Delete selected files together
+    Given two selected files are open in editors
+    When the user deletes the selection
+    Then one confirmation is shown for both files
+    When the user cancels
+    Then both files still exist
+    When the user deletes again and confirms
+    Then both files are trashed and their open buffers are retained as deleted and dirty
+
+  Scenario: Batch copy duplicate and undo
+    Given two files are selected
+    When the user copies and pastes into their current folder
+    Then both files get collision-safe copies
+    And one Explorer undo removes both copies after confirmation
+    When the user duplicates both files
+    Then both files get copies and one Explorer undo removes both copies after confirmation
 
   Scenario: Hidden files toggle
     Given the workspace contains ".env" and "README.md"

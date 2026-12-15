@@ -1,4 +1,5 @@
 {
+  "dragItems": "{{count}} 个项目",
   "filterHint": "筛选文件…",
   "sortOrder": "排序方式",
   "sort": {
