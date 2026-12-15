@@ -1,4 +1,5 @@
 {
+  "dragItems": "{{count}} items",
   "filterHint": "Bestanden filteren…",
   "sortOrder": "Sortering",
   "sort": {

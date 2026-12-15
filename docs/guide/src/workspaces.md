@@ -15,6 +15,7 @@ The Explorer (`Ctrl+Shift+E`, ⇧⌘E) shows the workspace as a tree. It loads f
 open instantly, and it follows changes made by other programs.
 
 - **Click** a file to preview it in a tab the next click replaces; **double-click** to keep it open. Use **Open to the Side** in its context menu to open it in another group.
+- **Ctrl-click** (⌘-click) toggles files and folders; **Shift-click** selects a range. **Shift+Up/Down** extends selection, and **Ctrl+A** (⌘A) selects displayed entries while Explorer has focus.
 - **Filter Files in Explorer** (`Ctrl+Alt+F`, ⌥⌘F) narrows the tree to matching names, searching the whole workspace.
 - The buttons at the top of the panel (shown on hover) are **New File**, **New Folder**, **Refresh** and **Collapse
   All**. The **⋯** menu has **Show Hidden Files**, **Show Git-Ignored Files** and **Sort Order** (Folders First, Mixed,
@@ -33,6 +34,7 @@ compare and Git items.
   delete with a stronger warning. An open document of a deleted file keeps its text.
 - Drag files and folders to move them (with a confirmation, unless `explorer.confirmDragAndDrop` is off); hold `Alt`
   (⌥) to copy instead. Files dropped from your file manager onto a folder are copied into it.
+- Delete, Duplicate, Copy/Paste (`Ctrl+C` / `Ctrl+V`, ⌘C / ⌘V), Copy Path and dragging apply to all selected entries. Path copying puts one path per line. Right-click a selected entry to keep the batch selected. Rename and compare require one entry.
 - File operations in the Explorer can be undone with **Undo** while the Explorer has focus.
 
 ### Git decorations

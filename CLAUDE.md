@@ -61,6 +61,11 @@ no empty placeholder crates.
 
 ## Before considering any change done
 
+Run `python3 scripts/verify.py` for the complete host-specific local gate and a
+combined report with full logs. Prerequisites and options: [local verification](docs/verification.md).
+The individual Rust checks below remain part of that runner.
+
+
 ```sh
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings

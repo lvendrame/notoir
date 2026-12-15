@@ -204,6 +204,7 @@
     "trustLater": "Nicht jetzt"
   },
   "explorer": {
+    "selectAll": "Alle Explorer-Einträge auswählen",
     "newFile": "Neue Datei…",
     "newFolder": "Neuer Ordner…",
     "rename": "Umbenennen…",

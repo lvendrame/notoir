@@ -1,4 +1,5 @@
 {
+  "dragItems": "{{count}} 個の項目",
   "filterHint": "ファイルを絞り込む…",
   "sortOrder": "並べ替え",
   "sort": {

@@ -1,4 +1,5 @@
 {
+  "dragItems": "Элементов: {{count}}",
   "filterHint": "Фильтр файлов…",
   "sortOrder": "Порядок сортировки",
   "sort": {

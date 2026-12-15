@@ -817,3 +817,644 @@ fn preview_mode_off_opens_normal_tabs() {
         vec![("a.md".to_owned(), false), ("b.md".to_owned(), false)]
     );
 }
+
+fn selection(app: &common::TestApp) -> Vec<PathBuf> {
+    app.harness
+        .state()
+        .core
+        .workspace
+        .as_ref()
+        .unwrap()
+        .tree
+        .selection()
+        .iter()
+        .cloned()
+        .collect()
+}
+
+fn modified_click(
+    app: &mut common::TestApp,
+    name: &str,
+    modifiers: Modifiers,
+    button: egui::PointerButton,
+) {
+    let pos = labelled(app, name, false).center();
+    app.harness.event(Event::ModifiersChanged(modifiers));
+    app.harness.event(Event::PointerMoved(pos));
+    app.harness.step();
+    for pressed in [true, false] {
+        app.harness.input_mut().events.push(Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        });
+    }
+    app.harness.run_steps(3);
+    app.harness.event(Event::ModifiersChanged(Modifiers::NONE));
+    common::settle(app);
+}
+
+// spec 07: "Select multiple Explorer entries"
+#[test]
+fn explorer_modifier_clicks_ranges_and_context_preserve_selection() {
+    let (_d, root, mut app) = preview_folder();
+    write(&root, "c.md", "z");
+    common::run(&mut app, "explorer.refresh", json!({}));
+    common::settle(&mut app);
+    modified_click(
+        &mut app,
+        "a.md",
+        Modifiers::CTRL,
+        egui::PointerButton::Primary,
+    );
+    modified_click(
+        &mut app,
+        "c.md",
+        Modifiers::CTRL,
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(selection(&app), vec![root.join("a.md"), root.join("c.md")]);
+    assert!(
+        tabs(&app).is_empty(),
+        "modified clicks do not preview files"
+    );
+    modified_click(
+        &mut app,
+        "a.md",
+        Modifiers::default(),
+        egui::PointerButton::Secondary,
+    );
+    assert_eq!(selection(&app).len(), 2);
+    assert!(!listed(&app, "Rename…"));
+    app.harness.key_press(Key::Escape);
+    app.harness.run_steps(2);
+    modified_click(
+        &mut app,
+        "a.md",
+        Modifiers::SHIFT,
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(
+        selection(&app),
+        vec![root.join("a.md"), root.join("b.md"), root.join("c.md")]
+    );
+    modified_click(
+        &mut app,
+        "b.md",
+        Modifiers::CTRL,
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(selection(&app), vec![root.join("a.md"), root.join("c.md")]);
+    modified_click(
+        &mut app,
+        "b.md",
+        Modifiers::default(),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(selection(&app), vec![root.join("b.md")]);
+    assert_eq!(tabs(&app), vec![("b.md".into(), true)]);
+}
+
+#[test]
+fn explorer_mac_command_click_and_keyboard_ranges() {
+    let (_d, root, mut app) = preview_folder();
+    app.harness.state_mut().core.platform = notoir_core::keymap::Platform::Mac;
+    modified_click(
+        &mut app,
+        "a.md",
+        Modifiers::MAC_CMD,
+        egui::PointerButton::Primary,
+    );
+    modified_click(
+        &mut app,
+        "b.md",
+        Modifiers::MAC_CMD,
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(selection(&app).len(), 2);
+    modified_click(
+        &mut app,
+        "a.md",
+        Modifiers::default(),
+        egui::PointerButton::Primary,
+    );
+    app.harness
+        .key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    app.harness.run_steps(3);
+    app.harness.event(Event::ModifiersChanged(Modifiers::NONE));
+    assert_eq!(selection(&app), vec![root.join("a.md"), root.join("b.md")]);
+    common::run(&mut app, "explorer.rename", Value::Null);
+    assert!(
+        app.harness
+            .state()
+            .core
+            .workspace
+            .as_ref()
+            .unwrap()
+            .edit
+            .is_none()
+    );
+    common::run(&mut app, "explorer.selectAll", Value::Null);
+    assert_eq!(selection(&app).len(), 2);
+    assert!(!selection(&app).contains(&root));
+    let doc = app.harness.state().core.workbench.active_document();
+    app.harness.state_mut().core.auto_reveal(doc);
+    common::settle(&mut app);
+    assert_eq!(selection(&app).len(), 2);
+}
+
+// spec 07: "Delete selected files together"
+#[test]
+fn explorer_batch_delete_confirms_once_and_keeps_open_buffers() {
+    let (_d, root) = folder();
+    let a = write(&root, "a.md", "first");
+    let b = write(&root, "b.md", "second");
+    let dialogs = ScriptedDialogs::default();
+    let mut app = open_ws(&dialogs, &root, vec![a.clone(), b.clone()]);
+    common::run(&mut app, "explorer.selectAll", json!({}));
+    common::run(&mut app, "explorer.delete", Value::Null);
+    assert_eq!(app.harness.state().core.files.prompts.len(), 1);
+    app.harness.key_press(Key::Escape);
+    common::settle(&mut app);
+    assert!(a.exists() && b.exists());
+    common::run(&mut app, "explorer.delete", Value::Null);
+    app.harness.key_press(Key::Enter);
+    common::settle(&mut app);
+    assert_eq!(dialogs.trashed(), vec![a.clone(), b.clone()]);
+    assert!(!a.exists() && !b.exists());
+    let core = &app.harness.state().core;
+    for (path, text) in [(a, "first"), (b, "second")] {
+        let doc = core
+            .workbench
+            .documents
+            .values()
+            .find(|d| d.path() == Some(path.as_path()))
+            .unwrap();
+        assert_eq!(doc.disk_state, DiskState::DeletedExternally);
+        assert!(doc.is_dirty());
+        assert_eq!(doc.buffer.text(), text);
+    }
+    assert!(selection(&app).is_empty());
+}
+
+// spec 07: "Batch copy duplicate and undo"
+#[test]
+fn explorer_batch_clipboard_duplicate_paths_and_grouped_undo() {
+    let (_d, root, mut app) = preview_folder();
+    common::run(&mut app, "explorer.selectAll", json!({}));
+    common::run(&mut app, "explorer.copy", Value::Null);
+    assert_eq!(
+        app.harness
+            .state()
+            .core
+            .workspace
+            .as_ref()
+            .unwrap()
+            .clipboard,
+        Some(vec![root.join("a.md"), root.join("b.md")])
+    );
+    // Same-folder paste gets collision-safe names and one undo entry.
+    common::run(&mut app, "explorer.paste", json!({"path": root}));
+    common::settle(&mut app);
+    assert!(root.join("a copy.md").exists() && root.join("b copy.md").exists());
+    assert_eq!(selection(&app).len(), 2);
+    common::run(&mut app, "explorer.undo", Value::Null);
+    app.harness.key_press(Key::Enter);
+    common::settle(&mut app);
+    assert!(!root.join("a copy.md").exists() && !root.join("b copy.md").exists());
+    common::run(
+        &mut app,
+        "explorer.duplicate",
+        json!({"paths": [root.join("a.md"), root.join("b.md")]}),
+    );
+    common::settle(&mut app);
+    assert!(root.join("a copy.md").exists() && root.join("b copy.md").exists());
+    common::run(&mut app, "explorer.undo", Value::Null);
+    app.harness.key_press(Key::Enter);
+    common::settle(&mut app);
+    assert!(!root.join("a copy.md").exists() && !root.join("b copy.md").exists());
+    // An explicit target continues to affect only that entry.
+    common::run(&mut app, "explorer.selectAll", Value::Null);
+    common::run(
+        &mut app,
+        "explorer.copy",
+        json!({"path": root.join("a.md")}),
+    );
+    assert_eq!(
+        app.harness
+            .state()
+            .core
+            .workspace
+            .as_ref()
+            .unwrap()
+            .clipboard,
+        Some(vec![root.join("a.md")])
+    );
+}
+
+#[test]
+fn explorer_batch_partial_move_keeps_successes_undoable_and_paths_current() {
+    let (_d, root) = folder();
+    let a = write(&root, "a.md", "first");
+    let b = write(&root, "b.md", "second");
+    let target = root.join("dest");
+    write(&root, "dest/b.md", "existing");
+    let mut app = open_ws(&ScriptedDialogs::default(), &root, vec![a.clone()]);
+    common::run(
+        &mut app,
+        "explorer.drop",
+        json!({"srcs": [a, b], "dir": target, "copy": false}),
+    );
+    app.harness.key_press(Key::Enter);
+    common::settle(&mut app);
+    assert!(!a.exists() && target.join("a.md").exists());
+    assert!(b.exists());
+    assert_eq!(
+        std::fs::read_to_string(target.join("b.md")).unwrap(),
+        "existing"
+    );
+    let core = &app.harness.state().core;
+    let doc = core
+        .workbench
+        .document(core.workbench.active_document().unwrap())
+        .unwrap();
+    assert_eq!(doc.path(), Some(target.join("a.md").as_path()));
+    assert!(
+        matches!(&core.workspace.as_ref().unwrap().last_op, Some(notoir::workspace::UndoOp::Moved(pairs)) if pairs.len() == 1)
+    );
+    common::run(&mut app, "explorer.undo", Value::Null);
+    common::settle(&mut app);
+    assert!(a.exists() && b.exists());
+    assert!(!target.join("a.md").exists());
+}
+
+#[test]
+fn explorer_batch_deduplicates_subtrees_and_refuses_root_or_escape() {
+    let (_d, root) = folder();
+    let a = write(&root, "docs/a.md", "first");
+    write(&root, "b.md", "second");
+    let mut app = open_ws(&ScriptedDialogs::default(), &root, vec![]);
+    common::run(
+        &mut app,
+        "explorer.duplicate",
+        json!({"paths": [a, root.join("docs"), root.join("docs"), root, root.join("../outside")]}),
+    );
+    common::settle(&mut app);
+    assert_eq!(
+        std::fs::read_to_string(root.join("docs copy/a.md")).unwrap(),
+        "first"
+    );
+    assert!(!root.join("docs/a copy.md").exists());
+    assert!(!root.join("docs copy 2").exists());
+}
+
+#[test]
+fn explorer_multiselection_snapshots() {
+    for theme in notoir::theme::ThemeId::ALL {
+        let (_d, _root, mut app) = preview_folder();
+        app.harness.state_mut().core.theme_override = Some(theme);
+        app.harness
+            .ctx
+            .memory_mut(|m| m.request_focus(notoir::shell::explorer::tree_id()));
+        common::run(&mut app, "explorer.selectAll", Value::Null);
+        app.harness.run_steps(3);
+        let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-snapshots");
+        std::fs::create_dir_all(&out).unwrap();
+        app.harness
+            .render()
+            .unwrap()
+            .save(out.join(format!("explorer-selection-{}.png", theme.id())))
+            .unwrap();
+        begin_tree_drag(&mut app, "a.md");
+        app.harness
+            .render()
+            .unwrap()
+            .save(out.join(format!("explorer-drag-{}.png", theme.id())))
+            .unwrap();
+        release_tree_drag(&mut app, egui::pos2(0.0, 0.0), Modifiers::NONE);
+    }
+}
+
+fn begin_tree_drag(app: &mut common::TestApp, name: &str) {
+    let pos = labelled(app, name, false).center();
+    app.harness.event(Event::PointerMoved(pos));
+    app.harness.event(Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    app.harness.step();
+    app.harness
+        .event(Event::PointerMoved(pos + egui::vec2(18.0, 0.0)));
+    app.harness.step();
+}
+
+fn release_tree_drag(app: &mut common::TestApp, pos: egui::Pos2, modifiers: Modifiers) {
+    app.harness.event(Event::ModifiersChanged(modifiers));
+    app.harness.event(Event::PointerMoved(pos));
+    app.harness.step();
+    app.harness.event(Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers,
+    });
+    app.harness.run_steps(3);
+    app.harness.event(Event::ModifiersChanged(Modifiers::NONE));
+    common::settle(app);
+}
+
+#[test]
+fn explorer_drag_moves_the_selection_once_and_undo_restores_it() {
+    let (_d, root, mut app) = preview_folder();
+    std::fs::create_dir(root.join("dest")).unwrap();
+    common::run(&mut app, "explorer.refresh", Value::Null);
+    common::settle(&mut app);
+    modified_click(
+        &mut app,
+        "a.md",
+        Modifiers::CTRL,
+        egui::PointerButton::Primary,
+    );
+    modified_click(
+        &mut app,
+        "b.md",
+        Modifiers::CTRL,
+        egui::PointerButton::Primary,
+    );
+    begin_tree_drag(&mut app, "a.md");
+    assert_eq!(
+        app.harness.state().ui.explorer.drag.as_ref().unwrap().len(),
+        2
+    );
+    assert_eq!(selection(&app).len(), 2);
+    let pos = labelled(&app, "dest", false).center();
+    release_tree_drag(&mut app, pos, Modifiers::NONE);
+    assert!(matches!(app.harness.state().core.files.prompts.front(),
+        Some(notoir::files::Prompt::Move { srcs, .. }) if srcs.len() == 2));
+    app.harness.key_press(Key::Enter);
+    common::settle(&mut app);
+    assert!(root.join("dest/a.md").exists() && root.join("dest/b.md").exists());
+    assert_eq!(
+        selection(&app),
+        vec![root.join("dest/a.md"), root.join("dest/b.md")]
+    );
+    common::run(&mut app, "explorer.undo", Value::Null);
+    common::settle(&mut app);
+    assert!(root.join("a.md").exists() && root.join("b.md").exists());
+    assert!(!root.join("dest/a.md").exists() && !root.join("dest/b.md").exists());
+}
+
+#[test]
+fn explorer_alt_drag_copies_and_editor_drop_opens_all_files() {
+    let (_d, root, mut app) = preview_folder();
+    std::fs::create_dir(root.join("dest")).unwrap();
+    common::run(&mut app, "explorer.refresh", Value::Null);
+    common::settle(&mut app);
+    modified_click(
+        &mut app,
+        "a.md",
+        Modifiers::CTRL,
+        egui::PointerButton::Primary,
+    );
+    modified_click(
+        &mut app,
+        "b.md",
+        Modifiers::CTRL,
+        egui::PointerButton::Primary,
+    );
+    begin_tree_drag(&mut app, "a.md");
+    let pos = labelled(&app, "dest", false).center();
+    release_tree_drag(&mut app, pos, Modifiers::ALT);
+    assert!(app.harness.state().core.files.prompts.is_empty());
+    assert!(root.join("a.md").exists() && root.join("b.md").exists());
+    assert!(root.join("dest/a.md").exists() && root.join("dest/b.md").exists());
+    // Collapse the copied folder so labels identify the source files uniquely.
+    common::run(&mut app, "explorer.collapseAll", Value::Null);
+    // Restore the source selection explicitly and drag it into the editor.
+    let core = &mut app.harness.state_mut().core;
+    core.workspace.as_mut().unwrap().tree.set_selection(
+        vec![root.join("a.md"), root.join("b.md")],
+        Some(root.join("a.md")),
+    );
+    app.harness.run_steps(2);
+    begin_tree_drag(&mut app, "a.md");
+    release_tree_drag(&mut app, egui::pos2(800.0, 400.0), Modifiers::NONE);
+    assert_eq!(
+        tabs(&app),
+        vec![("a.md".into(), false), ("b.md".into(), false)]
+    );
+}
+
+#[test]
+fn explorer_native_clipboard_events_and_path_text_use_the_selection() {
+    let (_d, root, mut app) = preview_folder();
+    modified_click(
+        &mut app,
+        "a.md",
+        Modifiers::CTRL,
+        egui::PointerButton::Primary,
+    );
+    modified_click(
+        &mut app,
+        "b.md",
+        Modifiers::CTRL,
+        egui::PointerButton::Primary,
+    );
+    for (id, expected) in [
+        (
+            "explorer.copyPath",
+            format!(
+                "{}\n{}",
+                root.join("a.md").display(),
+                root.join("b.md").display()
+            ),
+        ),
+        ("explorer.copyRelativePath", "a.md\nb.md".into()),
+    ] {
+        let core = &mut app.harness.state_mut().core;
+        core.enqueue(notoir_core::command::CommandInvocation::new(
+            id,
+            notoir_core::command::InvocationSource::Menu,
+        ));
+        app.harness.step();
+        assert!(
+            app.harness
+                .output()
+                .platform_output
+                .commands
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::CopyText(text) if text == &expected))
+        );
+    }
+    app.harness.event(Event::Copy);
+    common::settle(&mut app);
+    assert_eq!(
+        app.harness
+            .state()
+            .core
+            .workspace
+            .as_ref()
+            .unwrap()
+            .clipboard
+            .as_ref()
+            .unwrap()
+            .len(),
+        2
+    );
+    app.harness
+        .event(Event::Paste("ignored OS clipboard text".into()));
+    common::settle(&mut app);
+    assert!(root.join("a copy.md").exists() && root.join("b copy.md").exists());
+}
+
+#[test]
+fn explorer_filter_and_collapse_remove_hidden_selection() {
+    let (_d, root) = folder();
+    write(&root, "docs/a.md", "a");
+    write(&root, "b.md", "b");
+    let mut app = open_ws(&ScriptedDialogs::default(), &root, vec![]);
+    app.harness.state_mut().core.expand_dir(&root.join("docs"));
+    common::settle(&mut app);
+    common::run(&mut app, "explorer.selectAll", Value::Null);
+    assert_eq!(selection(&app).len(), 3);
+    common::run(&mut app, "explorer.collapseAll", Value::Null);
+    assert_eq!(selection(&app), vec![root.join("b.md"), root.join("docs")]);
+    assert!(wait_for(&mut app, 3, |a| a
+        .harness
+        .state()
+        .core
+        .workspace
+        .as_ref()
+        .unwrap()
+        .index_ready));
+    let ws = app.harness.state_mut().core.workspace.as_mut().unwrap();
+    ws.filter_open = true;
+    ws.filter = "b.md".into();
+    common::settle(&mut app);
+    assert_eq!(selection(&app), vec![root.join("b.md")]);
+    common::run(&mut app, "explorer.selectAll", Value::Null);
+    assert_eq!(selection(&app), vec![root.join("b.md")]);
+}
+
+#[test]
+fn explorer_pastes_into_filtered_folder_before_lazy_listing() {
+    let (_d, root) = folder();
+    let source = write(&root, "source.md", "source");
+    std::fs::create_dir_all(root.join("dest/nested")).unwrap();
+    let mut app = open_ws(&ScriptedDialogs::default(), &root, vec![]);
+    assert!(wait_for(&mut app, 3, |a| a
+        .harness
+        .state()
+        .core
+        .workspace
+        .as_ref()
+        .unwrap()
+        .index_ready));
+    common::run(&mut app, "explorer.copy", json!({"path": source}));
+    let ws = app.harness.state_mut().core.workspace.as_mut().unwrap();
+    assert!(ws.tree.node(&root.join("dest/nested")).is_none());
+    ws.filter_open = true;
+    ws.filter = "nested".into();
+    common::settle(&mut app);
+    modified_click(
+        &mut app,
+        "nested",
+        Modifiers::CTRL,
+        egui::PointerButton::Primary,
+    );
+    common::run(&mut app, "explorer.paste", Value::Null);
+    common::settle(&mut app);
+    assert_eq!(
+        std::fs::read_to_string(root.join("dest/nested/source.md")).unwrap(),
+        "source"
+    );
+    assert!(!root.join("source copy.md").exists());
+}
+
+#[test]
+fn explorer_batch_trash_fallback_confirms_permanent_deletion_once() {
+    let (_d, root) = folder();
+    let a = write(&root, "a.md", "a");
+    let b = write(&root, "b.md", "b");
+    let dialogs = ScriptedDialogs::default();
+    dialogs
+        .trash_fails
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut app = open_ws(&dialogs, &root, vec![]);
+    common::run(&mut app, "explorer.selectAll", Value::Null);
+    common::run(&mut app, "explorer.delete", Value::Null);
+    app.harness.key_press(Key::Enter);
+    common::settle(&mut app);
+    assert!(a.exists() && b.exists());
+    assert_eq!(app.harness.state().core.files.prompts.len(), 1);
+    assert!(matches!(app.harness.state().core.files.prompts.front(),
+        Some(notoir::files::Prompt::Delete { paths, permanent: true }) if paths.len() == 2));
+    app.harness.key_press(Key::Enter);
+    common::settle(&mut app);
+    assert!(!a.exists() && !b.exists());
+}
+
+#[test]
+fn explorer_select_all_copy_and_paste_keyboard_shortcuts() {
+    let (_d, root, mut app) = preview_folder();
+    modified_click(
+        &mut app,
+        "a.md",
+        Modifiers::CTRL,
+        egui::PointerButton::Primary,
+    );
+    let command = Modifiers::CTRL | Modifiers::COMMAND;
+    app.harness.key_press_modifiers(command, Key::A);
+    app.harness.run_steps(3);
+    assert_eq!(selection(&app).len(), 2);
+    app.harness.key_press_modifiers(command, Key::C);
+    app.harness.run_steps(3);
+    assert_eq!(
+        app.harness
+            .state()
+            .core
+            .workspace
+            .as_ref()
+            .unwrap()
+            .clipboard
+            .as_ref()
+            .unwrap()
+            .len(),
+        2
+    );
+    app.harness.key_press_modifiers(command, Key::V);
+    common::settle(&mut app);
+    assert!(root.join("a copy.md").exists() && root.join("b copy.md").exists());
+}
+
+#[test]
+fn explorer_editor_drop_ignores_folders_and_opens_explicitly_selected_children() {
+    let (_d, root) = folder();
+    let child = write(&root, "docs/only.md", "child");
+    let other = write(&root, "other.md", "other");
+    let mut app = open_ws(&ScriptedDialogs::default(), &root, vec![]);
+    app.harness.state_mut().core.expand_dir(&root.join("docs"));
+    common::settle(&mut app);
+    app.harness
+        .state_mut()
+        .core
+        .workspace
+        .as_mut()
+        .unwrap()
+        .tree
+        .set_selection(vec![root.join("docs"), child.clone(), other], Some(child));
+    app.harness.run_steps(2);
+    begin_tree_drag(&mut app, "only.md");
+    assert_eq!(
+        app.harness.state().ui.explorer.drag.as_ref().unwrap().len(),
+        3
+    );
+    release_tree_drag(&mut app, egui::pos2(800.0, 400.0), Modifiers::NONE);
+    assert_eq!(
+        tabs(&app),
+        vec![("only.md".into(), false), ("other.md".into(), false)]
+    );
+}

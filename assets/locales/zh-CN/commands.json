@@ -204,6 +204,7 @@
     "trustLater": "暂不"
   },
   "explorer": {
+    "selectAll": "选择资源管理器中的所有项目",
     "newFile": "新建文件…",
     "newFolder": "新建文件夹…",
     "rename": "重命名…",

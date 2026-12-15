@@ -67,7 +67,7 @@ pub fn show(
     core: &mut AppCore,
     editors: &mut EditorCaches,
     drag: &mut Option<TabDrag>,
-    path_drag: &mut Option<std::path::PathBuf>,
+    path_drag: &mut Option<Vec<std::path::PathBuf>>,
     previews: &mut super::md_preview::Previews,
     trees: &mut super::json_tree::JsonTrees,
     focus_request: Option<ViewId>,
@@ -1041,11 +1041,11 @@ fn handle_drag(
 fn handle_path_drag(
     ui: &egui::Ui,
     kit: &mut Kit,
-    drag: &mut Option<std::path::PathBuf>,
+    drag: &mut Option<Vec<std::path::PathBuf>>,
     areas: &[GroupArea],
     core: &mut AppCore,
 ) {
-    let Some(path) = drag.clone() else { return };
+    let Some(paths) = drag.clone() else { return };
     let (pos, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
     let target = pos.and_then(|p| target_at(areas, p));
     if down {
@@ -1066,7 +1066,8 @@ fn handle_path_drag(
     }
     let Some(target) = target else { return };
     *drag = None;
-    if path.is_dir() {
+    let paths: Vec<_> = paths.into_iter().filter(|p| !p.is_dir()).collect();
+    if paths.is_empty() {
         return;
     }
     let group = match target {
@@ -1076,7 +1077,9 @@ fn handle_path_drag(
     if let Some(g) = group {
         core.workbench.layout.active_group = g;
     }
-    core.open_path(&path, crate::files::OpenAt::default());
+    for path in paths {
+        core.open_path(&path, crate::files::OpenAt::default());
+    }
 }
 
 /// Files dropped from the OS open in the group under the pointer; a folder

@@ -1,4 +1,5 @@
 {
+  "dragItems": "항목 {{count}}개",
   "filterHint": "파일 필터…",
   "sortOrder": "정렬 순서",
   "sort": {

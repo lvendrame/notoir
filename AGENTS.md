@@ -11,9 +11,10 @@ completed successfully on the final changes, with zero warnings and errors.**
   local reproduction and verification. Do not push speculative fixes, create
   verification-only commits on the remote, or trigger/rerun CI to discover whether
   an unverified change works.
-- If a required check is unavailable locally, including native Windows validation,
+- If a check for one of the host's required local platforms below is unavailable,
   stop and report the missing verification. An unavailable, pending, skipped, or
-  failed check does not satisfy the gate. Do not push to work around that gap.
+  failed required check does not satisfy the gate. Do not push to work around that
+  gap. Platforms outside the host's local requirements do not block this gate.
 - A previous or general instruction to "commit and push" does not waive this gate
   or authorize additional pushes and CI runs for debugging.
 - Before any push, present the exact tool versions, commands, exit results,
@@ -25,7 +26,32 @@ completed successfully on the final changes, with zero warnings and errors.**
   cover PATH collisions, multiple command matches, and checker version differences
   when relevant.
 
+### Required local platforms
+
+Determine the host operating system before verification:
+
+| Host machine | Required local verification |
+|---|---|
+| macOS | macOS and Linux |
+| Windows | Windows and Linux |
+| Linux | Linux |
+
+- On macOS, native Windows validation is not a prerequisite for committing or
+  pushing. On Windows, native macOS validation is not a prerequisite.
+- Linux checks may run in a local Linux VM or container with the required native
+  libraries and display support. Cross-compilation alone does not replace
+  executing the checks on a required platform.
+- This matrix governs local verification. After a push, inspect all required CI
+  jobs across macOS, Windows and Linux as specified below.
+
 ### Required checks
+
+Use `python3 scripts/verify.py` to run these checks together and retain the full
+logs, versions, exit results and findings in `target/verification/`. See
+[local verification](docs/verification.md) for prerequisites and Linux container
+selection. A failed, unavailable, interrupted or partial report does not pass
+the gate; source changes during a run require a fresh verification run.
+
 
 - Read `rust-toolchain.toml` and the affected CI workflows. Use the same Rust/Cargo
   version locally and in CI; a stale local `stable` installation is not equivalent.
@@ -35,13 +61,15 @@ completed successfully on the final changes, with zero warnings and errors.**
   and Clippy's `-D warnings` enabled. Fix diagnostics rather than suppressing them,
   filtering logs, or selecting an older compiler to avoid them. Check manifest,
   compiler, native-library, linker, and GitHub Action diagnostics.
-- Run `cargo fmt --all --check`, `cargo deny check`,
+- Run `cargo fmt --all --check` and `cargo deny check`. On every required local
+  platform in the host matrix, run
   `cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings`,
   and `cargo test --locked --workspace --no-fail-fast`. Read the full outputs and
   report ignored tests and any checks that could not run. `--no-run` only verifies
   compilation and must never be reported as an executed test suite.
-- After native build or Windows environment changes, verify Microsoft `link.exe`
-  is selected after all setup steps. Keep MSYS2 `/usr/bin` out of the global PATH;
+- For required Windows checks, after native build or Windows environment changes,
+  verify Microsoft `link.exe` is selected after all setup steps. Keep MSYS2
+  `/usr/bin` out of the global PATH;
   execute Unix build tools inside their own shell. Validate native builds without
   a cache as well as with the cache, and check action runtime deprecations.
 - After a push, inspect every required job on the exact pushed SHA, including

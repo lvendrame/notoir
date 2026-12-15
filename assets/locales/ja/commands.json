@@ -204,6 +204,7 @@
     "trustLater": "後で"
   },
   "explorer": {
+    "selectAll": "エクスプローラーのすべての項目を選択",
     "newFile": "新しいファイル…",
     "newFolder": "新しいフォルダー…",
     "rename": "名前の変更…",
