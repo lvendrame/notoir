@@ -69,10 +69,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: ./.github/actions/media-runtime
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: store-msix
+      - uses: ./.github/actions/media-runtime
       - name: Manifest and version regression checks
         shell: pwsh
         run: ./scripts/tests/msix.Tests.ps1

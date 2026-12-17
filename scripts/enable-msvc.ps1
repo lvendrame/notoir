@@ -27,6 +27,23 @@ if (-not $VerifyOnly) {
 $resolved = Get-NotoirWindowsLinker -Expected $env:NOTOIR_MSVC_LINKER
 Write-Host "Verified Microsoft linker: $resolved"
 
+# ffmpeg-sys-next's host feature probe uses GNU-style -I/-o arguments.
+# Clang-CL supports those arguments with the MSVC ABI; cl.exe deprecates -o.
+if ($VerifyOnly -and -not $env:CC_x86_64_pc_windows_msvc) {
+    throw 'Cargo C compiler was not configured before media setup.'
+}
+$expectedCompiler = if ($VerifyOnly) { $env:CC_x86_64_pc_windows_msvc } else { $null }
+$compiler = Get-NotoirWindowsCCompiler -Expected $expectedCompiler
+$description = & $compiler --version
+if ($LASTEXITCODE -ne 0) { throw 'Could not query the Windows C compiler version.' }
+Assert-NotoirWindowsCCompilerVersion -Description ($description -join "`n")
+Write-Host "Verified Windows C compiler: $compiler"
+Write-Host ($description -join "`n")
+if (-not $VerifyOnly) {
+    $env:CC_x86_64_pc_windows_msvc = $compiler
+    "CC_x86_64_pc_windows_msvc=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+}
+
 if ($VerifyOnly) {
     Assert-NotoirWindowsMediaLibraries -Prefix $env:FFMPEG_DIR
     $probe = Join-Path $env:RUNNER_TEMP 'notoir-linker-probe.rs'

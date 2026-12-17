@@ -9,6 +9,25 @@ function Get-NotoirWindowsLinker {
     return $resolved
 }
 
+function Get-NotoirWindowsCCompiler {
+    param([string]$Expected)
+    $resolved = (Get-Command clang-cl.exe -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
+    if (-not $resolved) { throw 'Install Clang-CL for the Windows FFmpeg feature probes.' }
+    if ($Expected -and $resolved -ine $Expected) {
+        throw "Wrong Windows C compiler: PATH resolves '$resolved'; expected '$Expected'."
+    }
+    return $resolved
+}
+
+function Assert-NotoirWindowsCCompilerVersion {
+    param([Parameter(Mandatory)][string]$Description)
+    if ($Description -notmatch '(?m)^clang version \d+\.' -or
+        $Description -notmatch '(?m)^Target: x86_64-pc-windows-msvc\s*$') {
+        throw "Expected an x64 MSVC-compatible Clang-CL compiler, got: $Description"
+    }
+}
+
 function Assert-NotoirWindowsMediaLibraries {
     param([Parameter(Mandatory)][string]$Prefix)
     $missing = @('avcodec', 'avformat', 'avutil', 'swresample', 'swscale') | Where-Object {

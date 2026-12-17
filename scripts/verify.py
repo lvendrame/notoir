@@ -155,8 +155,8 @@ class Runner:
             else:
                 self.run("tests", ["cargo", "test", "--locked", "--workspace", "--no-fail-fast"])
         else:
-            self.unavailable("clippy", "Pinned Rust/Cargo/Clippy verification failed; refusing to use another compiler.")
-            self.unavailable("tests", "Pinned Rust/Cargo/Clippy verification failed; required tests did not run.")
+            self.unavailable("clippy", "Required toolchain/native preflight failed; refusing an unverified build.")
+            self.unavailable("tests", "Required toolchain/native preflight failed; required tests did not run.")
         if node_ok and rust_ok:
             if host == "windows":
                 self.run("store-ci-gate", ["node", "--test", "scripts/tests/store-ci-gate.test.cjs"])
@@ -232,7 +232,7 @@ exec xvfb-run -a python3 scripts/verify.py --native-only --jobs "$1" --output "$
                 data["name"] = "linux-" + data["name"]
                 data["log"] = str(self.output / "linux" / Path(data["log"]).name)
                 self.checks.append(Check(**data))
-            required = {"version-rustc", "version-cargo", "version-clippy", "version-rustfmt", "version-node", "version-clang", "runner-regressions", "clippy", "tests", "native-build-helpers"}
+            required = {"version-rustc", "version-cargo", "version-clippy", "version-rustfmt", "version-node", "version-clang", "runner-regressions", "native-media-inputs", "clippy", "tests", "native-build-helpers"}
             present = {c["name"] for c in child["checks"]}
             if not child.get("complete") or not child.get("passed") or execution.exit_code != 0 or not required <= present:
                 self.unavailable("linux-complete", "Linux verification did not complete successfully; see individual Linux checks.")
@@ -323,9 +323,18 @@ def main(argv=None) -> int:
             runner.probe("cc", ["cc", "--version"])
             linker = "ld.lld" if executables("ld.lld") else "ld"
             runner.probe("linker", [linker, "--version"])
-        runner.run("runner-regressions", [sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-p", "test_verify.py", "-v"])
+        runner.run("runner-regressions", [sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-p", "test_*.py", "-v"])
         if host == "windows":
             rust_ok = runner.probe("msvc-linker", ["link.exe", "/?"], r"Microsoft.*Linker") and rust_ok
+            compiler = runner.env.get("CC_x86_64_pc_windows_msvc")
+            if not compiler:
+                matches = executables("clang-cl.exe")
+                compiler = matches[0] if matches else "clang-cl.exe"
+            compatible = runner.probe("windows-c-compiler", [compiler, "--version"],
+                                      r"(?s)^clang version \d+\..*Target: x86_64-pc-windows-msvc(?:\r?\n|$)")
+            rust_ok = compatible and rust_ok
+            if compatible:
+                runner.env["CC_x86_64_pc_windows_msvc"] = compiler
             if any("msys" in p.lower() and p.replace("\\", "/").rstrip("/").lower().endswith("/usr/bin") for p in os.environ.get("PATH", "").split(os.pathsep)):
                 runner.unavailable("windows-path", "MSYS2 /usr/bin must not be on the global PATH.")
                 rust_ok = False
@@ -339,6 +348,10 @@ def main(argv=None) -> int:
                 runner.run("deny", deny + ["check", "--deny", "warnings"])
             else:
                 runner.unavailable("deny", "Install the CI-matched cargo-deny version or pass --cargo-deny PATH.")
+        media_prefix = runner.env.get("FFMPEG_DIR")
+        if media_prefix and Path(media_prefix).resolve().is_relative_to((ROOT / "target/native").resolve()):
+            media = runner.run("native-media-inputs", [sys.executable, "scripts/verify-media-runtime.py", "--prefix", media_prefix])
+            rust_ok = media.status == "passed" and rust_ok
         runner.native(host, rust_ok, node_ok)
         if not args.native_only and host in ("macos", "windows"):
             runner.linux(args.linux_container, args.linux_user)

@@ -129,7 +129,7 @@ class VerificationTests(unittest.TestCase):
         self.assertFalse(self.runner.matching_mount('[{"Destination":"/source","Source":"/different","RW":false}]'))
 
     def test_complete_linux_report_merges_without_losing_required_check_names(self):
-        names = ["version-rustc", "version-cargo", "version-clippy", "version-rustfmt", "version-node", "version-clang", "runner-regressions", "clippy", "tests", "native-build-helpers"]
+        names = ["version-rustc", "version-cargo", "version-clippy", "version-rustfmt", "version-node", "version-clang", "runner-regressions", "native-media-inputs", "clippy", "tests", "native-build-helpers"]
         child = {"host": "linux", "native_only": True, "complete": True, "passed": True, "tools": {},
                  "checks": [verify.dataclasses.asdict(verify.Check(name, [], "passed", 0, f"/work/logs/{name}.log", 0)) for name in names]}
 

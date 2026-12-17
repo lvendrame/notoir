@@ -6,7 +6,7 @@ Run the repository gate with one command (Python 3.11 or newer):
 python3 scripts/verify.py
 ```
 
-The runner checks formatting and dependency policy, validates tool versions, runs workspace Clippy and tests, and runs the native build helper regressions. On Windows it also runs the Windows packaging/policy regressions and verifies the selected Microsoft linker. macOS and Windows hosts require Linux checks in a configured local Docker container; Linux hosts require Linux checks only.
+The runner checks formatting and dependency policy, validates tool versions, runs workspace Clippy and tests, and runs the native build helper regressions. On Windows it also runs the Windows packaging/policy regressions, selects an MSVC-compatible Clang-CL C compiler and verifies the selected Microsoft linker. macOS and Windows hosts require Linux checks in a configured local Docker container; Linux hosts require Linux checks only.
 
 Each run creates a fresh `target/verification/<timestamp>-<id>/` directory containing:
 
@@ -18,7 +18,7 @@ Checks continue after independent failures so the report captures all inconsiste
 
 ## Prerequisites
 
-Install the Rust toolchain from `rust-toolchain.toml`, Node and cargo-deny versions from `scripts/verification.json`, and the platform's native development libraries. The cargo-deny pin matches the checker bundled by CI's `EmbarkStudios/cargo-deny-action@v2`; review that pin whenever the action changes. Use a Developer Command Prompt on Windows, with Microsoft `link.exe` selected and MSYS2 `/usr/bin` absent from the global PATH.
+Install the Rust toolchain from `rust-toolchain.toml`, Node and cargo-deny versions from `scripts/verification.json`, and the platform's native development libraries. The cargo-deny pin matches the checker bundled by CI's `EmbarkStudios/cargo-deny-action@v2`; review that pin whenever the action changes. Install LLVM/Clang-CL on Windows and expose `clang-cl.exe` on PATH. Use a Developer Command Prompt, with Microsoft `link.exe` selected and MSYS2 `/usr/bin` absent from the global PATH.
 
 An explicitly installed checker can be selected without changing the global PATH:
 
@@ -41,16 +41,16 @@ The runner discovers a unique running container with the matching read-only `/so
 python3 scripts/verify.py --linux-container notoir-verify-linux
 ```
 
-It mirrors current sources, including deletions, into disposable `/work`, preserves the `target` cache, loads the media environment, and runs Linux checks under Xvfb. Node may be installed in `/opt/node24/bin` or on the container's normal PATH. A configured low-memory linker wrapper may live in `/opt/notoir-verify/bin`; the selected C driver and linker versions/PATH matches are recorded. Missing prerequisites are logged as unavailable and block the gate; the runner does not install tools or silently substitute platforms.
+It validates repository-native headers/source inputs before compilation, mirrors current sources, including deletions, into disposable `/work`, preserves the `target` cache, loads the media environment, and runs Linux checks under Xvfb. Node may be installed in `/opt/node24/bin` or on the container's normal PATH. A configured low-memory linker wrapper may live in `/opt/notoir-verify/bin`; the selected C driver and linker versions/PATH matches are recorded. Missing prerequisites are logged as unavailable and block the gate; the runner does not install tools or silently substitute platforms.
 
 `--jobs 1` is the default to avoid parallel linker memory exhaustion in small VMs. `--output PATH` selects a fresh output directory under `target/` or outside the repository. `--native-only` is an internal component mode used by the container; its report never establishes the full push gate.
 
 ## Runner regressions
 
 ```sh
-python3 -m unittest discover -s scripts/tests -p test_verify.py -v
+python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 ```
 
-Fixtures cover PATH shadowing/multiple matches, Windows executable extensions, checker version differences, zero-exit warnings, subprocess failures, missing tools, ignored/executed tests, compilation-only output, stale/partial reports, source changes, and safe container mount selection.
+Fixtures cover PATH shadowing/multiple matches, Windows executable extensions, checker version differences, zero-exit warnings, subprocess failures, missing tools, ignored/executed tests, compilation-only output, stale/partial reports, source changes, safe container mount selection, native cache cleanup/order, and missing/corrupt native inputs.
 
 The runner neither commits nor pushes. Present its final report before pushing, then inspect every required CI job on the exact pushed SHA as required by `AGENTS.md`.

@@ -27,7 +27,7 @@ source target/native/media-env.sh
 cargo test --workspace
 ```
 
-A C compiler, make, patch, tar, xz, curl and pkg-config are required. Linux uses Clang;
+A C compiler, make, patch, tar, xz, curl, pkg-config and Python 3.11+ are required. Linux uses Clang;
 x86 builds need NASM. On Windows, run through MSYS2 UCRT64 with an MSVC developer environment on PATH;
 pass `x86_64-pc-windows-msvc`. CI's local `media-runtime` action provisions these tools.
 `FFMPEG_SOURCE_ARCHIVE` can point to an already downloaded source tarball; its checksum is
@@ -88,3 +88,22 @@ open/close, and test actual audio output, seek accuracy and A/V synchronization 
 Before release, test every installer on a clean machine without separately installed FFmpeg.
 Verify playback with the bundled baseline codecs, dependencies/rpaths, MSIX activation,
 physical volume/mute, device removal and frame/worker cleanup after closing tabs.
+
+## CI cache ordering and native input validation
+
+Restore `Swatinem/rust-cache` before the local `media-runtime` action in every CI,
+release and Store job. On a partial Rust cache hit, its cleanup removes non-Cargo
+files from `target`, including FFmpeg headers and source archives. The dedicated
+media cache must be restored/built afterwards. Cache miss, exact-hit and partial-hit
+fixtures cover this lifecycle and the workflow step ordering.
+
+The build helper verifies nonempty component headers and the checksum-pinned source
+archive on both cold and cached paths before recording readiness. Missing cached
+headers therefore stop setup before Cargo's FFmpeg feature probes.
+
+Windows Cargo C builds use MSVC-compatible Clang-CL. `ffmpeg-sys-next` 9.1.1's host
+probe passes GNU-style `-I` and `-o` arguments; Clang-CL supports that interface without
+`cl.exe`'s D9035 deprecated-output-option warning. The selected compiler and its target
+are checked before/after media setup. Microsoft `link.exe` remains the Rust linker.
+Compiler fixtures cover multiple PATH matches, changed selections, incompatible targets
+and Clang version differences; a real COFF probe tests include paths containing spaces.

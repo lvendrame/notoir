@@ -119,8 +119,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: ./.github/actions/media-runtime
       - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/media-runtime
       - name: Linux system libraries
         if: runner.os == 'Linux'
         run: |
@@ -184,8 +184,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: ./.github/actions/media-runtime
       - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/media-runtime
       - name: cargo-packager
         run: cargo install cargo-packager --version 0.11.8 --locked
       - name: Azure signing login (OIDC)

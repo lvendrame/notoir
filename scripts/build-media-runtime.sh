@@ -104,6 +104,13 @@ fi
 case "$target" in
     *windows-msvc) prepare_windows_import_libraries "$prefix" ;;
 esac
+# Validate headers on every cold/cached path, before recording success. A Rust
+# cache partial restore removes non-Cargo files, including native headers.
+case "$(uname -s)" in
+    MSYS*|MINGW*) native_python=python ;;
+    *) native_python=python3 ;;
+esac
+"$native_python" "$repo/scripts/verify-media-runtime.py" --prefix "$prefix" --source-archive "$source_archive"
 # Validate/repair cached Windows layouts too, before recording success.
 printf '%s\n' "$stamp" > "$prefix/notoir-build-id"
 cd "$repo"

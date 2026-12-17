@@ -76,14 +76,20 @@ function cachedFixture(t, omitLibrary = false) {
   const patchFile = path.join(__dirname, '../patches/ffmpeg-9.1-warning-fixes.patch');
   const patch = fs.readFileSync(patchFile);
   fs.writeFileSync(path.join(dir, 'scripts/build-media-runtime.sh'), script);
+  fs.copyFileSync(path.join(__dirname, '../verify-media-runtime.py'), path.join(dir, 'scripts/verify-media-runtime.py'));
   fs.writeFileSync(path.join(dir, 'scripts/patches/ffmpeg-9.1-warning-fixes.patch'), patch);
   const prefix = path.join(dir, 'target/native/ffmpeg/x86_64-pc-windows-msvc');
   fs.mkdirSync(path.join(prefix, 'bin'), {recursive: true});
   imports(prefix);
+  for (const header of ['libavcodec/avcodec.h', 'libavformat/avformat.h', 'libavutil/avutil.h', 'libswresample/swresample.h', 'libswscale/swscale.h']) {
+    const file = path.join(prefix, 'include', header);
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    fs.writeFileSync(file, 'header fixture');
+  }
   if (omitLibrary) fs.unlinkSync(path.join(prefix, 'bin/swscale.lib'));
   const stamp = createHash('sha256').update(script).update(patch).digest('hex');
   fs.writeFileSync(path.join(prefix, 'notoir-build-id'), `${stamp}\n`);
-  const archive = path.resolve(__dirname, '../../target/native/ffmpeg-9.1.tar.xz');
+  const archive = path.resolve(__dirname, '../../target/native/ffmpeg-source-9.1.tar.xz');
   assert.ok(fs.existsSync(archive), 'build the native runtime first to obtain the checksum-pinned source archive');
   return {dir, prefix, stamp, archive};
 }
@@ -111,6 +117,51 @@ test('incomplete Windows cache cannot publish readiness or a new success stamp',
   assert.doesNotMatch(result.stdout, /Media runtime ready:/);
   assert.equal(fs.statSync(marker, {bigint: true}).mtimeNs, before);
   assert.ok(!fs.existsSync(path.join(dir, 'target/native/media-env.sh')));
+});
+
+test('incomplete cached headers fail before publishing readiness', t => {
+  const {dir, prefix, archive} = cachedFixture(t);
+  const marker = path.join(prefix, 'notoir-build-id');
+  const before = fs.statSync(marker, {bigint: true}).mtimeNs;
+  fs.unlinkSync(path.join(prefix, 'include/libavutil/avutil.h'));
+  const result = spawnSync('bash', [path.join(dir, 'scripts/build-media-runtime.sh'), 'x86_64-pc-windows-msvc'], {
+    encoding: 'utf8', env: {...process.env, FFMPEG_SOURCE_ARCHIVE: archive},
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Missing or empty FFmpeg header:.*avutil\.h/);
+  assert.doesNotMatch(result.stdout, /Media runtime ready:/);
+  assert.equal(fs.statSync(marker, {bigint: true}).mtimeNs, before);
+  assert.ok(!fs.existsSync(path.join(dir, 'target/native/media-env.sh')));
+});
+
+test('Clang-CL accepts the ffmpeg-sys GNU-style include/output probe arguments', t => {
+  const dir = fixture(t);
+  const headers = path.join(dir, 'include with spaces');
+  fs.mkdirSync(path.join(headers, 'libavutil'), {recursive: true});
+  fs.writeFileSync(path.join(headers, 'libavutil/avutil.h'), '#define PROBE_VALUE 7\n');
+  const source = path.join(dir, 'check.c');
+  fs.writeFileSync(source, '#include <libavutil/avutil.h>\nint probe(void) { return PROBE_VALUE; }\n');
+  const output = path.join(dir, 'check.obj');
+  const args = ['--driver-mode=cl', '--target=x86_64-pc-windows-msvc', '/WX', '-I', headers, '-o', output, '-c', source];
+  const result = spawnSync('clang', args, {encoding: 'utf8'});
+  succeeds(result);
+  assert.doesNotMatch(result.stderr, /warning:|D9035/);
+  assert.equal(fs.readFileSync(output).readUInt16LE(0), 0x8664);
+  const {linker} = rustTools();
+  // The compiler stage is Windows-targeted; link the resulting COFF object
+  // directly so this fixture does not require a Visual Studio installation.
+  const exe = path.join(dir, 'check.exe');
+  const linked = spawnSync(linker, ['-flavor', 'link', '/nodefaultlib', '/entry:probe',
+    '/subsystem:console', '/machine:x64', `/out:${exe}`, output], {encoding: 'utf8'});
+  succeeds(linked);
+  assert.doesNotMatch(linked.stderr, /warning:|D9035/);
+  const bytes = fs.readFileSync(exe);
+  assert.equal(bytes.toString('ascii', 0, 2), 'MZ');
+  assert.equal(bytes.readUInt16LE(bytes.readUInt32LE(0x3c) + 4), 0x8664);
+  fs.unlinkSync(path.join(headers, 'libavutil/avutil.h'));
+  const missing = spawnSync('clang', args, {encoding: 'utf8'});
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /libavutil.*avutil.h/);
 });
 
 test('real Windows COFF linking succeeds only after import libraries are staged', t => {
