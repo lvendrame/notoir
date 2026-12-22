@@ -5,7 +5,7 @@ Look at [CLAUDE.md](CLAUDE.md)
 ### Strict local verification gate
 
 **Pushing is strictly forbidden until every required local verification has
-completed successfully on the final changes, with zero warnings and errors.**
+completed successfully on the final changes, with zero unexpected warnings and errors.**
 
 - CI is a final confirmation, never a debugging environment or a substitute for
   local reproduction and verification. Do not push speculative fixes, create
@@ -57,23 +57,30 @@ the gate; source changes during a run require a fresh verification run.
   version locally and in CI; a stale local `stable` installation is not equivalent.
   Match auxiliary checker versions too, and inspect successful job logs: zero exit
   status alone does not prove the absence of errors or warnings.
-- Warnings and errors are unacceptable. Keep Cargo's `build.warnings = "deny"`
+- Unexpected warnings and errors are unacceptable. Keep Cargo's `build.warnings = "deny"`
   and Clippy's `-D warnings` enabled. Fix diagnostics rather than suppressing them,
   filtering logs, or selecting an older compiler to avoid them. Check manifest,
   compiler, native-library, linker, and GitHub Action diagnostics.
+- Retain complete raw logs for negative tests and explicit software rendering.
+  Assert expected diagnostics separately by fixture, severity, source, message
+  and occurrence count; every other warning/error fails verification. Expected
+  fixture diagnostics are reported, never silently removed or globally ignored.
 - Run `cargo fmt --all --check` and `cargo deny check`. On every required local
   platform in the host matrix, run
   `cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings`,
   and `cargo test --locked --workspace --no-fail-fast`. Read the full outputs and
   report ignored tests and any checks that could not run. `--no-run` only verifies
   compilation and must never be reported as an executed test suite.
+- Execute the native crash/relaunch fixtures on each required local platform with
+  `scripts/crash-suite.py` (Linux uses `scripts/linux-display.sh`). The unified
+  verifier includes these checks; their ordinary ignored status is not coverage.
 - For required Windows checks, after native build or Windows environment changes,
   verify Microsoft `link.exe` is selected after all setup steps. Keep MSYS2
   `/usr/bin` out of the global PATH;
   execute Unix build tools inside their own shell. Validate native builds without
   a cache as well as with the cache, and check action runtime deprecations.
 - After a push, inspect every required job on the exact pushed SHA, including
-  Linux/macOS/Windows Clippy and tests, formatting, deny, and Windows packaging
+  Linux/macOS/Windows Clippy, tests and native crash suites, formatting, deny, and Windows packaging
   checks. Investigate failures from their logs, reproduce and fix them locally,
   and repeat the local verification gate before any further push or CI run.
   A green local run or a run from a different SHA does not establish CI success.

@@ -1,6 +1,6 @@
 # 33 — Testing & CI
 
-**Status:** Partial — CI workflow, kittest and render snapshots (M0); crash suite (`apps/notoir/tests/crash.rs`, real binary + `kill -9`, nightly/manual jobs) and in-process crash simulation (M8); native tests synchronize on the current process's first rendered frame, loaded files, persisted tab ownership and recovery state; performance budgets not measured yet; crash during save, disk full and workspace disappearing cases still to add
+**Status:** Partial — CI workflow, kittest and render snapshots (M0); crash suite (`apps/notoir/tests/crash.rs`, real binary + `kill -9`, push/PR/nightly/manual jobs and the local platform gate) and in-process crash simulation (M8); native tests synchronize on the current process's first rendered frame, loaded files, persisted tab ownership, committed scratchpad content and recovery state; performance budgets not measured yet; crash during save, disk full and workspace disappearing cases still to add
 
 ## Purpose
 
@@ -51,7 +51,7 @@ snapshot · suspend/resume (simulated frame-time gap).
 - Linux CI installs: `libxkbcommon-dev`, `libgtk-3-dev` (rfd), `libwayland-dev`, fontconfig; Git installed for Git tests.
 - Caching via `Swatinem/rust-cache`.
 - Release workflow on tags (spec 31).
-- Nightly job: reliability/crash suite on all three OSes. A manual CI workflow run also includes the crash suite; performance smoke tests remain pending.
+- Reliability/crash suite on all three OSes for pushes, pull requests, nightly and manual runs. The local verification gate executes the same native scenarios on every required local platform. Scratchpad checkpoints wait for the owning tab's committed content file, never an atomic temporary file. File-recovery checkpoints require matching committed content, metadata and manifest for the current process. Complete process logs and explicit expected-diagnostic assertions are retained; performance smoke tests remain pending.
 
 ## Test Conventions
 

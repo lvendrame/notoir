@@ -200,6 +200,10 @@ fn read_only_preview_prints_source_and_scratchpads_can_print() {
     let (mut app, printer) = start();
     let path = app.home.path().join("source.md");
     std::fs::write(&path, "# Title\n\n**source**\n").unwrap();
+    let original_permissions = std::fs::metadata(&path).unwrap().permissions();
+    let mut read_only = original_permissions.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&path, read_only).unwrap();
     app.harness
         .state_mut()
         .core
@@ -213,13 +217,8 @@ fn read_only_preview_prints_source_and_scratchpads_can_print() {
         .workbench
         .active_document()
         .unwrap();
-    app.harness
-        .state_mut()
-        .core
-        .workbench
-        .document_mut(doc)
-        .unwrap()
-        .read_only = notoir_core::document::ReadOnly::FileSystem;
+    // Use real permissions: watcher probes can legitimately reset a manually
+    // assigned read-only flag on an otherwise writable file during printing.
     common::run(&mut app, "file.print", Value::Null);
     wait_request(&mut app, &printer);
     assert_eq!(
@@ -234,9 +233,10 @@ fn read_only_preview_prints_source_and_scratchpads_can_print() {
         notoir_core::document::ReadOnly::FileSystem
     );
     assert_eq!(
-        std::fs::read_to_string(path).unwrap(),
+        std::fs::read_to_string(&path).unwrap(),
         "# Title\n\n**source**\n"
     );
+    std::fs::set_permissions(&path, original_permissions).unwrap();
     common::run(&mut app, "file.newScratchpad", Value::Null);
     edit(&mut app, "scratch text");
     printer.requests.lock().unwrap().clear();

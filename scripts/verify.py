@@ -24,6 +24,8 @@ DIAGNOSTIC = re.compile(
     r"\bwarning LNK\d+|No accelerated colorspace conversion|"
     r"Could not update timestamps for discarded samples|##\[warning\]"
 )
+CHECKPOINT_REGRESSIONS = ("scratchpad_checkpoint_rejects_uncommitted_atomic_temporary_files",
+                          "recovery_checkpoint_requires_committed_metadata_and_manifest")
 
 
 def executables(name: str, search_path: str | None = None, windows: bool | None = None,
@@ -68,6 +70,26 @@ def source_fingerprint(root: Path) -> str:
     return digest.hexdigest()
 
 
+def refresh_input_timestamps(root: Path) -> int:
+    """Make mirrored inputs newer than cached builds, even after backdated edits.
+
+    rsync preserves source mtimes. Cargo can otherwise consider an old binary
+    fresh when changed content arrives with an older timestamp than that binary.
+    This operates only in the disposable Linux mirror, never the host checkout.
+    """
+    count = 0
+    for directory, dirs, files in os.walk(root, followlinks=False):
+        if Path(directory) == root:
+            dirs[:] = [name for name in dirs if name not in {"target", ".git", ".aws", ".codex", ".agents"}]
+        dirs[:] = [name for name in dirs if name != "__pycache__"]
+        for name in files:
+            path = Path(directory) / name
+            if path.is_file() and not path.is_symlink():
+                os.utime(path, None)
+                count += 1
+    return count
+
+
 @dataclasses.dataclass
 class Check:
     name: str
@@ -79,6 +101,7 @@ class Check:
     findings: list[dict] = dataclasses.field(default_factory=list)
     ignored_tests: list[str] = dataclasses.field(default_factory=list)
     totals: dict = dataclasses.field(default_factory=dict)
+    expected_diagnostics: list[dict] = dataclasses.field(default_factory=list)
 
 
 class Runner:
@@ -152,11 +175,36 @@ class Runner:
             self.run("clippy", ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--keep-going", "--", "-D", "warnings"])
             if host == "linux" and os.geteuid() == 0:
                 self.unavailable("tests", "Linux permission regressions require an unprivileged user; root bypasses the permissions being tested.")
+                self.unavailable("crash-suite", "Native crash tests require the unprivileged Linux verification environment.")
             else:
-                self.run("tests", ["cargo", "test", "--locked", "--workspace", "--no-fail-fast"])
+                workspace = self.run("tests", ["cargo", "test", "--locked", "--workspace", "--no-fail-fast"])
+                text = Path(workspace.log).read_text(encoding="utf-8", errors="replace")
+                for regression in CHECKPOINT_REGRESSIONS:
+                    if not re.search(r"^test " + re.escape(regression) + r" \.\.\. ok$", ANSI.sub("", text), re.M):
+                        workspace.status = "failed"
+                        workspace.findings.append({"line": 1, "message": f"Required checkpoint regression did not execute: {regression}; reject stale or incomplete test binaries."})
+                crash = [sys.executable, "scripts/crash-suite.py", "--output", str(self.output / "crash")]
+                if host == "linux":
+                    crash.append("--software-renderer")
+                    crash = ["bash", "scripts/linux-display.sh"] + crash
+                result = self.run("crash-suite", crash)
+                try:
+                    report = json.loads((self.output / "crash/report.json").read_text())
+                    result.expected_diagnostics = [dict(event, case=case["case"], log=case["log"])
+                                                   for case in report["cases"]
+                                                   for event in case["expected_diagnostics"]]
+                    passed = sum(case["passed"] for case in report["cases"])
+                    result.totals = {"passed": passed, "failed": len(report["cases"]) - passed, "ignored": 0}
+                    if not report["passed"] or passed != 3:
+                        result.status = "failed"
+                        result.findings.append({"line": 1, "message": "Native crash report did not establish all three executed scenarios."})
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    result.status = "failed"
+                    result.findings.append({"line": 1, "message": f"Missing or invalid native crash report: {error}"})
         else:
             self.unavailable("clippy", "Required toolchain/native preflight failed; refusing an unverified build.")
             self.unavailable("tests", "Required toolchain/native preflight failed; required tests did not run.")
+            self.unavailable("crash-suite", "Required toolchain/native preflight failed; native crash tests did not run.")
         if node_ok and rust_ok:
             if host == "windows":
                 self.run("store-ci-gate", ["node", "--test", "scripts/tests/store-ci-gate.test.cjs"])
@@ -215,7 +263,7 @@ export HOME=$(getent passwd "$(id -u)" | cut -d: -f6)
 export XDG_RUNTIME_DIR=/tmp/notoir-verify-runtime-$(id -u) LIBGL_ALWAYS_SOFTWARE=1 WGPU_BACKEND=vulkan
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
-exec xvfb-run -a python3 scripts/verify.py --native-only --jobs "$1" --output "$2"
+exec xvfb-run -a python3 scripts/verify.py --native-only --refresh-input-timestamps --jobs "$1" --output "$2"
 '''
         execution = self.run("linux-execution", ["docker", "exec", "--user", user, container, "bash", "-c", script, "notoir-verify", self.env["CARGO_BUILD_JOBS"], destination])
         copied = self.run("linux-logs", ["docker", "cp", f"{container}:{destination}", str(self.output / "linux")])
@@ -231,8 +279,10 @@ exec xvfb-run -a python3 scripts/verify.py --native-only --jobs "$1" --output "$
                 data = dict(item)
                 data["name"] = "linux-" + data["name"]
                 data["log"] = str(self.output / "linux" / Path(data["log"]).name)
+                data["expected_diagnostics"] = [dict(event, log=str(self.output / "linux/crash" / Path(event["log"]).name))
+                                                for event in data.get("expected_diagnostics", [])]
                 self.checks.append(Check(**data))
-            required = {"version-rustc", "version-cargo", "version-clippy", "version-rustfmt", "version-node", "version-clang", "runner-regressions", "native-media-inputs", "clippy", "tests", "native-build-helpers"}
+            required = {"mirror-input-timestamps", "version-rustc", "version-cargo", "version-clippy", "version-rustfmt", "version-node", "version-clang", "runner-regressions", "native-media-inputs", "clippy", "tests", "crash-suite", "native-build-helpers"}
             present = {c["name"] for c in child["checks"]}
             if not child.get("complete") or not child.get("passed") or execution.exit_code != 0 or not required <= present:
                 self.unavailable("linux-complete", "Linux verification did not complete successfully; see individual Linux checks.")
@@ -278,6 +328,8 @@ exec xvfb-run -a python3 scripts/verify.py --native-only --jobs "$1" --output "$
                 lines.append(f"- {check.name}: {check.totals}")
             if check.ignored_tests:
                 lines.append(f"- {check.name} ignored tests: " + ", ".join(check.ignored_tests))
+            if check.expected_diagnostics:
+                lines.append(f"- {check.name}: {len(check.expected_diagnostics)} explicitly asserted fixture diagnostics; full details in report.json and crash/report.json.")
         lines.extend(["", "## Tool versions and PATH matches", "", "```json", json.dumps(self.tools, indent=2), "```", ""])
         (self.output / "report.md").write_text("\n".join(lines), encoding="utf-8")
         return 0 if passed else 1
@@ -291,10 +343,13 @@ def main(argv=None) -> int:
     parser.add_argument("--cargo-deny", help="Explicit cargo-deny executable (must match scripts/verification.json)")
     parser.add_argument("--jobs", type=int, default=1, help="Cargo build jobs per platform; default 1 avoids parallel linker OOM")
     parser.add_argument("--native-only", action="store_true", help="Run one native component; never establishes the full push gate")
+    parser.add_argument("--refresh-input-timestamps", action="store_true", help="Internal: invalidate stale Cargo inputs in a disposable Linux mirror")
     args = parser.parse_args(argv)
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     host = {"Darwin": "macos", "Windows": "windows", "Linux": "linux"}.get(platform.system(), "unsupported")
+    if args.refresh_input_timestamps and (not args.native_only or host != "linux"):
+        parser.error("--refresh-input-timestamps is only valid for the native Linux mirror component")
     output = (args.output or ROOT / "target/verification" / (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8])).resolve()
     if ROOT in output.parents and ROOT / "target" not in output.parents:
         parser.error("--output must be under target/ or outside the repository so logs do not change the checked source")
@@ -302,6 +357,10 @@ def main(argv=None) -> int:
     print(f"Verification logs: {output}", flush=True)
     complete, fingerprint = False, None
     try:
+        if args.refresh_input_timestamps:
+            runner.run("mirror-input-timestamps", [sys.executable, "-c",
+                       "from pathlib import Path; from scripts.verify import refresh_input_timestamps; "
+                       "print('Refreshed mirror inputs:', refresh_input_timestamps(Path.cwd()))"])
         config = json.loads((ROOT / "scripts/verification.json").read_text())
         rust = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
         if host == "unsupported":

@@ -87,7 +87,6 @@ jobs:
 
   crash-suite:
     name: crash suite (${{ matrix.os }})
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -102,10 +101,22 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libxkbcommon-dev libxkbcommon-x11-dev libgtk-3-dev libwayland-dev libfontconfig1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+          sudo apt-get install -y xvfb xauth xsettingsd x11-utils dbus-x11 at-spi2-core mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libxkbcommon-x11-dev libgtk-3-dev libwayland-dev libfontconfig1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - name: Crash harness regressions
+        run: python -m unittest discover -s scripts/tests -p test_crash_suite.py -v
       - name: Crash suite
         if: runner.os == 'Linux'
-        run: xvfb-run -a cargo test -p notoir --test crash -- --ignored --test-threads=1
+        run: bash scripts/linux-display.sh python3 scripts/crash-suite.py --software-renderer --output target/crash-artifacts
       - name: Crash suite
-        if: runner.os != 'Linux'
-        run: cargo test -p notoir --test crash -- --ignored --test-threads=1
+        if: runner.os == 'Windows'
+        run: python scripts/crash-suite.py --software-renderer --output target/crash-artifacts
+      - name: Crash suite
+        if: runner.os == 'macOS'
+        run: python3 scripts/crash-suite.py --output target/crash-artifacts
+      - name: Retain full crash logs and diagnostic assertions
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: crash-diagnostics-${{ matrix.os }}
+          path: target/crash-artifacts
+          if-no-files-found: error

@@ -1,6 +1,7 @@
 //! Structured logging (docs/specs/35-logging-and-errors.md): JSON lines in a
 //! daily rolling file under the logs directory, pretty stderr output in debug
 //! builds, `NOTOIR_LOG` (EnvFilter syntax) to override the default `info`.
+//! `NOTOIR_LOG_FORMAT=json` also emits structured stderr for verification.
 //! Document contents are never logged.
 
 use std::path::Path;
@@ -40,9 +41,18 @@ pub fn init(logs_dir: &Path) -> Option<WorkerGuard> {
         }
     };
     let stderr_layer = cfg!(debug_assertions).then(|| {
-        fmt::layer()
-            .with_writer(std::io::stderr)
-            .with_filter(filter())
+        if std::env::var("NOTOIR_LOG_FORMAT").as_deref() == Ok("json") {
+            fmt::layer()
+                .json()
+                .with_writer(std::io::stderr)
+                .with_filter(filter())
+                .boxed()
+        } else {
+            fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_filter(filter())
+                .boxed()
+        }
     });
     // A second init (tests) keeps the first subscriber.
     let _ = tracing_subscriber::registry()

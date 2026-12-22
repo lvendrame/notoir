@@ -87,7 +87,8 @@ fn send(app: &App, id: &str, args: &str) {
 
 /// Recovery content and tab layout are separate asynchronous writes. Kill
 /// only once the tab's owning window is recorded, so relaunch can find it.
-fn wait_persisted_tab(app: &App, scratchpad: bool) {
+fn wait_persisted_tab(app: &App, scratchpad: bool) -> notoir::session::TabSource {
+    let mut persisted = None;
     assert!(
         wait(TIMEOUT, || {
             let manifest = notoir_storage::state_db::StateDb::open(&app.home.join("data/state.db"))
@@ -100,23 +101,143 @@ fn wait_persisted_tab(app: &App, scratchpad: bool) {
                 .and_then(|json| {
                     serde_json::from_str::<notoir::application::ApplicationSession>(&json).ok()
                 });
-            manifest.is_some_and(|session| {
-                session.windows.iter().any(|window| {
-                    window.session.groups.iter().any(|group| {
-                        group.tabs.iter().any(|tab| {
-                            if scratchpad {
-                                matches!(tab.source, notoir::session::TabSource::Scratchpad { .. })
-                            } else {
-                                matches!(tab.source, notoir::session::TabSource::File { .. })
-                            }
-                        })
+            persisted = manifest.and_then(|session| {
+                session
+                    .windows
+                    .into_iter()
+                    .flat_map(|window| window.session.groups)
+                    .flat_map(|group| group.tabs)
+                    .find(|tab| {
+                        if scratchpad {
+                            matches!(tab.source, notoir::session::TabSource::Scratchpad { .. })
+                        } else {
+                            matches!(tab.source, notoir::session::TabSource::File { .. })
+                        }
                     })
-                })
-            })
+                    .map(|tab| tab.source)
+            });
+            persisted.is_some()
         }),
         "tab ownership was not persisted\n{}",
         log(&app.home)
     );
+    persisted.expect("persisted tab")
+}
+
+fn committed_scratchpad_matches(home: &Path, id: &str, expected: &str) -> bool {
+    notoir_storage::scratchpad::ScratchpadStore::new(home.join("data/scratchpads"))
+        .read_content(id)
+        .is_ok_and(|text| text == expected)
+}
+
+fn committed_file_recovery_matches(home: &Path, pid: u32, path: &Path, expected: &str) -> bool {
+    use notoir_storage::recovery::{EntryKind, EntryMeta, Manifest, hash_label};
+    let Ok(sessions) = std::fs::read_dir(home.join("data/recovery")) else {
+        return false;
+    };
+    let canonical = std::fs::canonicalize(path).unwrap();
+    sessions.flatten().any(|session| {
+        let dir = session.path();
+        let manifest = std::fs::read(dir.join("manifest.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok());
+        manifest.is_some_and(|manifest| {
+            manifest.pid == pid
+                && manifest.entries.iter().any(|id| {
+                    let metadata = std::fs::read(dir.join("docs").join(format!("{id}.json")))
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<EntryMeta>(&bytes).ok());
+                    metadata.is_some_and(|meta| {
+                        meta.kind == EntryKind::File
+                            && meta.path.as_deref().map(Path::new) == Some(canonical.as_path())
+                            && meta.content_hash
+                                == hash_label(notoir_storage::atomic::content_hash(
+                                    expected.as_bytes(),
+                                ))
+                            && std::fs::read_to_string(dir.join("docs").join(format!("{id}.txt")))
+                                .is_ok_and(|text| text == expected)
+                    })
+                })
+        })
+    })
+}
+
+#[test]
+fn recovery_checkpoint_requires_committed_metadata_and_manifest() {
+    use notoir_storage::recovery::{EntryMeta, RecoverySession};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let path = home.join("a.md");
+    std::fs::write(&path, "original").unwrap();
+    let mut session =
+        RecoverySession::create(&home.join("data/recovery"), "test", None, 0).unwrap();
+    let pid = std::process::id();
+    // The content write completes before metadata and manifest are replaced.
+    std::fs::write(session.dir().join("docs/entry.txt"), "edited original").unwrap();
+    assert!(!committed_file_recovery_matches(
+        home,
+        pid,
+        &path,
+        "edited original"
+    ));
+    let meta: EntryMeta = serde_json::from_value(json!({
+        "format": 1, "kind": "file", "path": std::fs::canonicalize(&path).unwrap(),
+        "scratch_id": null, "title": "a.md", "revision": 1, "base_disk_hash": null,
+        "base_disk_mtime_ms": null, "encoding": "utf-8", "bom": false,
+        "line_ending": "lf", "language": "markdown", "snapshot_at_ms": 0
+    }))
+    .unwrap();
+    session
+        .write_entry("entry", meta, "edited original", 0)
+        .unwrap();
+    assert!(committed_file_recovery_matches(
+        home,
+        pid,
+        &path,
+        "edited original"
+    ));
+    assert!(!committed_file_recovery_matches(
+        home,
+        pid + 1,
+        &path,
+        "edited original"
+    ));
+    std::fs::remove_file(session.dir().join("docs/entry.json")).unwrap();
+    assert!(!committed_file_recovery_matches(
+        home,
+        pid,
+        &path,
+        "edited original"
+    ));
+}
+
+#[test]
+fn scratchpad_checkpoint_rejects_uncommitted_atomic_temporary_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let store = notoir_storage::scratchpad::ScratchpadStore::new(home.join("data/scratchpads"));
+    let db = notoir_storage::state_db::StateDb::open_in_memory().unwrap();
+    let row = store.create(&db, "Scratch 1", "markdown", 0).unwrap();
+    let temporary = store
+        .dir()
+        .join(format!(".{}.txt.notoir-tmp-in-progress", row.scratch_id));
+    std::fs::write(&temporary, "phone 555").unwrap();
+    assert!(!committed_scratchpad_matches(
+        home,
+        &row.scratch_id,
+        "phone 555"
+    ));
+    // Complete the atomic rename: only this committed filename is restorable.
+    std::fs::rename(
+        &temporary,
+        store.dir().join(format!("{}.txt", row.scratch_id)),
+    )
+    .unwrap();
+    assert!(committed_scratchpad_matches(
+        home,
+        &row.scratch_id,
+        "phone 555"
+    ));
 }
 
 fn snapshot(app: &App) -> Value {
@@ -229,9 +350,12 @@ fn kill_with_unsaved_edits_then_restore() {
     });
     // The 1.5 s debounce writes the snapshot without any explicit flush.
     assert!(
-        wait(TIMEOUT, || recovery_texts(&home)
-            .iter()
-            .any(|t| t == "edited original")),
+        wait(TIMEOUT, || committed_file_recovery_matches(
+            &home,
+            app.child.id(),
+            &file,
+            "edited original"
+        )),
         "snapshot written"
     );
     let home = kill(app);
@@ -262,27 +386,24 @@ fn kill_with_scratchpad_then_relaunch() {
     wait_state(&app, "Scratchpad created", |state| {
         active_text(state) == Some("")
     });
-    wait_persisted_tab(&app, true);
+    let notoir::session::TabSource::Scratchpad { id } = wait_persisted_tab(&app, true) else {
+        panic!("expected persisted scratchpad");
+    };
     send(&app, "editor.type", r#"{"text":"phone 555"}"#);
     assert!(
-        wait(TIMEOUT, || {
-            std::fs::read_dir(home.join("data/scratchpads"))
-                .unwrap()
-                .flatten()
-                .any(|entry| {
-                    std::fs::read_to_string(entry.path()).is_ok_and(|text| text == "phone 555")
-                })
-        }),
+        wait(TIMEOUT, || committed_scratchpad_matches(
+            &home,
+            &id,
+            "phone 555"
+        )),
         "Scratchpad was not persisted\n{}",
         log(&home)
     );
     let home = kill(app);
-    let scratch = std::fs::read_dir(home.join("data").join("scratchpads"))
-        .unwrap()
-        .flatten()
-        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-        .collect::<Vec<_>>();
-    assert!(scratch.iter().any(|t| t == "phone 555"), "{scratch:?}");
+    assert!(
+        committed_scratchpad_matches(&home, &id, "phone 555"),
+        "committed scratchpad content was lost after killing the process"
+    );
     let app = launch(&home, &[]);
     wait_state(&app, "Scratchpad restored", |state| {
         active_text(state) == Some("phone 555")

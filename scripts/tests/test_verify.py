@@ -129,7 +129,7 @@ class VerificationTests(unittest.TestCase):
         self.assertFalse(self.runner.matching_mount('[{"Destination":"/source","Source":"/different","RW":false}]'))
 
     def test_complete_linux_report_merges_without_losing_required_check_names(self):
-        names = ["version-rustc", "version-cargo", "version-clippy", "version-rustfmt", "version-node", "version-clang", "runner-regressions", "native-media-inputs", "clippy", "tests", "native-build-helpers"]
+        names = ["mirror-input-timestamps", "version-rustc", "version-cargo", "version-clippy", "version-rustfmt", "version-node", "version-clang", "runner-regressions", "native-media-inputs", "clippy", "tests", "crash-suite", "native-build-helpers"]
         child = {"host": "linux", "native_only": True, "complete": True, "passed": True, "tools": {},
                  "checks": [verify.dataclasses.asdict(verify.Check(name, [], "passed", 0, f"/work/logs/{name}.log", 0)) for name in names]}
 
@@ -160,6 +160,41 @@ class VerificationTests(unittest.TestCase):
         check = next(c for c in self.runner.checks if c.name == "tests")
         self.assertEqual(check.status, "unavailable")
         self.assertIn("unprivileged", check.findings[0]["message"])
+
+    def test_refresh_mirror_invalidates_backdated_inputs_without_touching_cache(self):
+        source = self.root / "src/lib.rs"
+        source.parent.mkdir()
+        source.write_text("new source with an old timestamp")
+        cached = self.root / "target/debug/cached-test"
+        cached.parent.mkdir(parents=True)
+        cached.write_text("old executable")
+        for path in (source, cached):
+            os.utime(path, (1_000_000_000, 1_000_000_000))
+        external = self.root / "target/external"
+        external.write_text("external")
+        os.utime(external, (1_000_000_000, 1_000_000_000))
+        if os.name != "nt":
+            (source.parent / "external-link").symlink_to(external)
+        verify.refresh_input_timestamps(self.root)
+        self.assertEqual(source.read_text(), "new source with an old timestamp")
+        self.assertGreater(source.stat().st_mtime_ns, cached.stat().st_mtime_ns)
+        self.assertEqual(cached.stat().st_mtime_ns, 1_000_000_000_000_000_000)
+        self.assertEqual(external.stat().st_mtime_ns, 1_000_000_000_000_000_000)
+
+    def test_native_rejects_cached_binary_missing_current_checkpoint_tests(self):
+        def run(name, command):
+            log = self.runner.output / f"{name}.log"
+            log.write_text("test old_checkpoint ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored\n")
+            check = verify.Check(name, command, "passed", 0, str(log), 0)
+            self.runner.checks.append(check)
+            return check
+        with mock.patch.object(self.runner, "run", side_effect=run):
+            self.runner.native("macos", True, False)
+        check = next(c for c in self.runner.checks if c.name == "tests")
+        self.assertEqual(check.status, "failed")
+        self.assertEqual(len(check.findings), 2)
+        for regression in verify.CHECKPOINT_REGRESSIONS:
+            self.assertTrue(any(regression in issue["message"] for issue in check.findings))
 
     def test_source_fingerprint_detects_edits_and_ignores_build_logs(self):
         subprocess.run(["git", "init", "--initial-branch=main"], cwd=self.root, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
