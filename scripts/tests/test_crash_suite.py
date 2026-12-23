@@ -86,7 +86,9 @@ class CrashDiagnosticsTests(unittest.TestCase):
 @unittest.skipIf(os.name == "nt", "Linux display wrapper uses Bash")
 class DisplayEnvironmentTests(unittest.TestCase):
     def run_display(self, directory, command):
-        env = dict(os.environ, PATH=str(directory) + os.pathsep + "/usr/bin:/bin")
+        (directory / "lvp_icd.json").write_text("{}")
+        env = dict(os.environ, PATH=str(directory) + os.pathsep + "/usr/bin:/bin",
+                   NOTOIR_VULKAN_ICD_DIR=str(directory))
         return subprocess.run(["bash", str(crash.ROOT / "scripts/linux-display.sh"), "--inside"] + command,
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
@@ -113,9 +115,34 @@ class DisplayEnvironmentTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("CHILD RAN", result.stdout)
 
+    def test_missing_or_ambiguous_cpu_driver_never_runs_child(self):
+        for names in ([], ["lvp_icd.a.json", "lvp_icd.b.json"]):
+            with tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                for name in names:
+                    (directory / name).write_text("{}")
+                result = subprocess.run(["bash", str(crash.ROOT / "scripts/linux-display.sh"),
+                                         "--inside", "echo", "CHILD RAN"],
+                                        env=dict(os.environ, NOTOIR_VULKAN_ICD_DIR=str(directory)),
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("CHILD RAN", result.stdout)
+                self.assertIn("exactly one Mesa lavapipe", result.stdout)
+
+    def test_cpu_manifest_is_selected_even_with_unavailable_hardware_manifests(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self.tool(directory, "xsettingsd", "exec sleep 60")
+            self.tool(directory, "xwininfo", "echo xsettingsd")
+            (directory / "intel_icd.json").write_text('{"library_path":"unavailable"}')
+            result = self.run_display(directory, ["bash", "-c", '[[ "$VK_DRIVER_FILES" == "$1/lvp_icd.json" ]]',
+                                                   "fixture", str(directory)])
+            self.assertEqual(result.returncode, 0, result.stdout)
+
     def test_missing_display_prerequisite_is_reported(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
+            (directory / "lvp_icd.json").write_text("{}")
             # An isolated PATH makes absence deterministic on Linux developer desktops.
             for name in ("bash", "grep", "xwininfo"):
                 if name == "xwininfo":
@@ -124,7 +151,7 @@ class DisplayEnvironmentTests(unittest.TestCase):
                     (directory / name).symlink_to(shutil.which(name))
             result = subprocess.run([str(directory / "bash"), str(crash.ROOT / "scripts/linux-display.sh"),
                                      "--inside", "echo", "CHILD RAN"],
-                                    env=dict(os.environ, PATH=str(directory)), text=True,
+                                    env=dict(os.environ, PATH=str(directory), NOTOIR_VULKAN_ICD_DIR=str(directory)), text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Missing display prerequisite: xsettingsd", result.stdout)

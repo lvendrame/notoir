@@ -13,6 +13,7 @@ use crate::io::IoResult;
 
 #[derive(Debug)]
 pub struct ConfigFiles {
+    pub generation: u64,
     pub settings: Result<LoadedLayer, String>,
     pub bindings: Result<Vec<UserBinding>, (usize, String)>,
 }
@@ -43,10 +44,13 @@ impl AppCore {
 
     /// Re-reads both files off the UI thread.
     pub fn reload_config(&mut self) {
+        self.config_generation += 1;
+        let generation = self.config_generation;
         let settings = self.paths.user_settings_file();
         let bindings = self.paths.keybindings_file();
         let previous = self.user_settings.clone();
-        self.fs.submit(move || {
+        // Read after pending setting writes on the same FIFO queue.
+        self.io.submit(move || {
             let settings = settings_file::load_settings_file(&settings, Some(&previous))
                 .map_err(|e| e.to_string());
             let bindings = match std::fs::read_to_string(&bindings) {
@@ -55,6 +59,7 @@ impl AppCore {
                 Err(e) => Err((0, e.to_string())),
             };
             Some(IoResult::ConfigReloaded(Box::new(ConfigFiles {
+                generation,
                 settings,
                 bindings,
             })))
@@ -62,6 +67,9 @@ impl AppCore {
     }
 
     pub fn apply_config(&mut self, files: ConfigFiles) {
+        if files.generation != self.config_generation {
+            return;
+        }
         let now = self.now_ms;
         match files.settings {
             Ok(loaded) => {

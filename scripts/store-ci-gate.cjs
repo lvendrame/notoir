@@ -1,8 +1,8 @@
-// Used by actions/github-script. Ordinary push CI omits native crash suites.
+// Used by actions/github-script to require every independent CI check.
 module.exports = async ({github, context, core}) => {
   const required = ['fmt', 'deny', 'Windows packaging checks'];
   for (const os of ['ubuntu-latest', 'windows-latest', 'macos-latest']) {
-    required.push(`clippy + test (${os})`, `crash suite (${os})`);
+    required.push(`clippy (${os})`, `tests (${os})`, `crash suite (${os})`);
   }
   const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
     ...context.repo, workflow_id: 'ci.yml', head_sha: context.sha,

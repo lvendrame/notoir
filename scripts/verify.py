@@ -206,8 +206,8 @@ class Runner:
             self.unavailable("tests", "Required toolchain/native preflight failed; required tests did not run.")
             self.unavailable("crash-suite", "Required toolchain/native preflight failed; native crash tests did not run.")
         if node_ok and rust_ok:
+            self.run("store-ci-gate", ["node", "--test", "scripts/tests/store-ci-gate.test.cjs"])
             if host == "windows":
-                self.run("store-ci-gate", ["node", "--test", "scripts/tests/store-ci-gate.test.cjs"])
                 for filename in ["store-client", "windows-signing", "msix", "msvc-environment"]:
                     self.run(filename, ["pwsh", "-NoProfile", "-File", f"scripts/tests/{filename}.Tests.ps1"])
                 self.run("store-policy", ["cargo", "test", "--locked", "-p", "notoir", "--features", "microsoft-store", "--test", "microsoft_store"])
@@ -266,7 +266,7 @@ chmod 700 "$XDG_RUNTIME_DIR"
 exec xvfb-run -a python3 scripts/verify.py --native-only --refresh-input-timestamps --jobs "$1" --output "$2"
 '''
         execution = self.run("linux-execution", ["docker", "exec", "--user", user, container, "bash", "-c", script, "notoir-verify", self.env["CARGO_BUILD_JOBS"], destination])
-        copied = self.run("linux-logs", ["docker", "cp", f"{container}:{destination}", str(self.output / "linux")])
+        copied = self.run("linux-logs", [sys.executable, "scripts/collect-linux-logs.py", container, destination, str(self.output / "linux")])
         if copied.status != "passed":
             self.unavailable("linux", "Linux logs/report could not be collected; required verification is incomplete.")
             return
@@ -282,7 +282,7 @@ exec xvfb-run -a python3 scripts/verify.py --native-only --refresh-input-timesta
                 data["expected_diagnostics"] = [dict(event, log=str(self.output / "linux/crash" / Path(event["log"]).name))
                                                 for event in data.get("expected_diagnostics", [])]
                 self.checks.append(Check(**data))
-            required = {"mirror-input-timestamps", "version-rustc", "version-cargo", "version-clippy", "version-rustfmt", "version-node", "version-clang", "runner-regressions", "native-media-inputs", "clippy", "tests", "crash-suite", "native-build-helpers"}
+            required = {"mirror-input-timestamps", "version-rustc", "version-cargo", "version-clippy", "version-rustfmt", "version-node", "version-clang", "runner-regressions", "native-media-inputs", "clippy", "tests", "crash-suite", "store-ci-gate", "native-build-helpers"}
             present = {c["name"] for c in child["checks"]}
             if not child.get("complete") or not child.get("passed") or execution.exit_code != 0 or not required <= present:
                 self.unavailable("linux-complete", "Linux verification did not complete successfully; see individual Linux checks.")

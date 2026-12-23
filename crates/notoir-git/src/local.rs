@@ -99,7 +99,7 @@ fn head_info(r: &Repository) -> HeadInfo {
                     && let Some(up_oid) = up.get().target()
                 {
                     h.has_upstream = true;
-                    h.upstream = up.name().ok().flatten().map(str::to_owned);
+                    h.upstream = up.name().ok().map(str::to_owned);
                     if let Ok((a, b)) = r.graph_ahead_behind(oid, up_oid) {
                         h.ahead = a;
                         h.behind = b;
@@ -382,7 +382,7 @@ impl GitBackend for Git2Backend {
         let mut cb = git2::build::CheckoutBuilder::new();
         cb.force().disable_pathspec_match(true);
         for p in paths {
-            cb.path(p.as_str());
+            cb.path(p.as_str())?;
         }
         r.checkout_index(None, Some(&mut cb))?;
         Ok(())
@@ -589,7 +589,7 @@ impl GitBackend for Git2Backend {
         let mut remote = Vec::new();
         for b in r.branches(None)? {
             let (b, kind) = b?;
-            let Some(name) = b.name().ok().flatten().map(str::to_owned) else {
+            let Some(name) = b.name().ok().map(str::to_owned) else {
                 continue;
             };
             if name.ends_with("/HEAD") {
@@ -606,7 +606,7 @@ impl GitBackend for Git2Backend {
                 upstream: b
                     .upstream()
                     .ok()
-                    .and_then(|u| u.name().ok().flatten().map(str::to_owned)),
+                    .and_then(|u| u.name().ok().map(str::to_owned)),
                 time,
                 name,
             };
@@ -685,7 +685,7 @@ impl GitBackend for Git2Backend {
         let r = open(repo)?;
         Ok(r.remotes()?
             .iter()
-            .filter_map(|n| n.ok().flatten().map(str::to_owned))
+            .filter_map(|n| n.ok().map(str::to_owned))
             .collect())
     }
 }

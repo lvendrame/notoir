@@ -14,7 +14,7 @@ fn edit(app: &mut common::TestApp, path: &[&str], value: Value) {
 }
 fn save(app: &mut common::TestApp) {
     action(app, json!({"action":"save"}));
-    common::settle(app);
+    wait_manager(app);
     assert!(
         app.harness.state().core.theme_manager.error.is_none(),
         "{:?}",
@@ -344,6 +344,68 @@ fn wait_manager(app: &mut common::TestApp) {
     panic!("theme operation did not finish");
 }
 
+#[test]
+fn stale_settings_reload_cannot_reactivate_a_deleted_theme() {
+    let dialogs = std::sync::Arc::new(notoir::files::ScriptedDialogs::default());
+    let mut app = common::start(move |opts| opts.dialogs = Some(dialogs));
+    open(&mut app);
+    action(&mut app, json!({"action":"create"}));
+    save(&mut app);
+    action(&mut app, json!({"action":"use"}));
+    let core = &app.harness.state().core;
+    let stale = notoir::config::ConfigFiles {
+        generation: core.config_generation,
+        settings: Ok(notoir_storage::settings_file::LoadedLayer {
+            layer: core.user_settings.clone(),
+            unsupported: Vec::new(),
+            error: None,
+        }),
+        bindings: Ok(Vec::new()),
+    };
+    action(&mut app, json!({"action":"delete","confirmed":true}));
+    wait_manager(&mut app);
+    app.harness.state_mut().core.apply_config(stale);
+    common::settle(&mut app);
+    assert_eq!(app.harness.state().theme_id(), "notoir-midnight");
+    assert_eq!(
+        app.harness
+            .state()
+            .core
+            .settings
+            .str("workbench.theme", None),
+        "notoir-midnight"
+    );
+}
+
+#[test]
+fn settings_reload_reads_after_pending_setting_writes() {
+    let mut app = common::start(|_| {});
+    let (release, blocked) = std::sync::mpsc::channel();
+    let core = &mut app.harness.state_mut().core;
+    core.io.submit(move || {
+        blocked.recv().unwrap();
+        None
+    });
+    core.set_user_setting(
+        "workbench.theme",
+        Some(notoir_core::settings::SettingValue::Str("dracula".into())),
+    );
+    core.reload_config();
+    // A separate FS queue would read the old file while its write is blocked.
+    let fs_idle = core.fs.wait_idle(std::time::Duration::from_secs(5));
+    release.send(()).unwrap();
+    assert!(fs_idle, "filesystem reads did not finish");
+    common::settle(&mut app);
+    assert_eq!(
+        app.harness
+            .state()
+            .core
+            .settings
+            .str("workbench.theme", None),
+        "dracula"
+    );
+}
+
 // spec 21: "Language and extension rules resolve independently"
 #[test]
 fn language_extension_and_explicit_precedence() {
@@ -436,7 +498,7 @@ fn dirty_close_and_conflicting_save_keep_draft() {
         .replace("#abcdef", "#123456");
     std::fs::write(&path, &external).unwrap();
     action(&mut app, json!({"action":"save"}));
-    common::settle(&mut app);
+    wait_manager(&mut app);
     assert!(app.harness.state().core.theme_manager.conflict);
     assert!(
         app.harness
@@ -450,7 +512,7 @@ fn dirty_close_and_conflicting_save_keep_draft() {
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
     action(&mut app, json!({"action":"save","overwrite":true}));
-    common::settle(&mut app);
+    wait_manager(&mut app);
     assert!(app.harness.state().core.theme_manager.error.is_none());
     assert!(std::fs::read_to_string(path).unwrap().contains("#fedcba"));
 }
@@ -720,8 +782,33 @@ fn create_rename_activate_and_delete_a_custom_preset() {
         id
     );
     action(&mut app, json!({"action":"delete","confirmed":true}));
-    common::settle(&mut app);
-    assert_eq!(app.harness.state().theme_id(), "notoir-midnight");
+    wait_manager(&mut app);
+    assert!(
+        app.harness.state().core.theme_manager.error.is_none(),
+        "theme deletion failed: {:?}",
+        app.harness.state().core.theme_manager.error
+    );
+    assert_eq!(
+        app.harness.state().theme_id(),
+        "notoir-midnight",
+        "core theme: {}, pending: {:?}, dirty: {:?}, exists: {}, custom: {}",
+        app.harness.state().core.theme_choice.setting_value(),
+        app.harness.state().core.theme_manager.pending,
+        app.harness
+            .state()
+            .core
+            .theme_manager
+            .draft
+            .as_ref()
+            .map(|d| d.dirty()),
+        path.exists(),
+        app.harness
+            .state()
+            .core
+            .custom_themes
+            .iter()
+            .any(|t| t.id == id)
+    );
     assert!(!path.exists());
     assert!(
         !app.harness

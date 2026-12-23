@@ -86,3 +86,17 @@ the gate; source changes during a run require a fresh verification run.
   A green local run or a run from a different SHA does not establish CI success.
 - State local and CI results separately. Do not claim completion or warning-free
   cross-platform validation while required jobs are pending, failed, or unverified.
+
+### Verification container cleanup
+
+- At the end of the task, collect all verification logs and reports, then remove
+  Linux verification containers created exclusively for this task. This applies
+  after successful, failed or interrupted verification; do not leave them running
+  or stopped indefinitely. Keep the host-side logs available for review.
+- Target containers by their exact known names or IDs. For this task, clean up
+  `notoir-explorer-linux-check` and any temporary verification-only containers.
+- Never stop, restart, remove or otherwise modify backend Compose containers.
+  Do not restart the Docker engine, prune shared resources or remove unrelated
+  containers, images or volumes without explicit user authorization.
+- If Docker is unavailable and cleanup cannot complete, report the exact
+  containers still requiring cleanup. Do not claim they were removed.

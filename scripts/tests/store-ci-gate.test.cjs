@@ -5,7 +5,7 @@ const sha = 'candidate';
 const success = {id: 1, head_sha: sha, conclusion: 'success', html_url: 'https://example.test/ci'};
 const jobs = ['fmt', 'deny', 'Windows packaging checks',
   ...['ubuntu-latest', 'windows-latest', 'macos-latest'].flatMap(os =>
-    [`clippy + test (${os})`, `crash suite (${os})`])]
+    [`clippy (${os})`, `tests (${os})`, `crash suite (${os})`])]
   .map(name => ({name, conclusion: 'success'}));
 function setup(runs, jobResults = jobs) {
   return {
@@ -39,4 +39,11 @@ test('a newer failed or running manual run invalidates an older success', async 
   for (const conclusion of ['failure', null, 'cancelled']) {
     await assert.rejects(gate(setup([success, {...success, id: 2, conclusion}])), /Run manual CI/);
   }
+});
+
+test('old combined jobs do not substitute for independent Clippy and test results', async () => {
+  const oldJobs = jobs.filter(job => !job.name.startsWith('clippy (') && !job.name.startsWith('tests ('));
+  oldJobs.push(...['ubuntu-latest', 'windows-latest', 'macos-latest'].map(os =>
+    ({name: `clippy + test (${os})`, conclusion: 'success'})));
+  await assert.rejects(gate(setup([success], oldJobs)), /missing a successful required job: clippy/);
 });

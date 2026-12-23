@@ -5,6 +5,13 @@ if [[ ${1:-} != --inside ]]; then
     exec dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24 -dpi 96' bash "$0" --inside "$@"
 fi
 shift
+shopt -s nullglob
+software_icds=("${NOTOIR_VULKAN_ICD_DIR:-/usr/share/vulkan/icd.d}"/lvp_icd*.json)
+if [[ ${#software_icds[@]} != 1 || ! -f ${software_icds[0]} ]]; then
+    echo 'Expected exactly one Mesa lavapipe Vulkan driver manifest' >&2
+    exit 1
+fi
+export VK_DRIVER_FILES="${software_icds[0]}"
 for required in xsettingsd xwininfo grep; do
     command -v "$required" >/dev/null || { echo "Missing display prerequisite: $required" >&2; exit 1; }
 done

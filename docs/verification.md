@@ -1,5 +1,17 @@
 # Local verification
 
+CI reports independent `clippy (OS)` and `tests (OS)` jobs on Linux, macOS and
+Windows. A failure in either job does not prevent the other from running.
+The tests job separates compilation from execution so build failures and failing
+tests are visible in different steps. Only the execution step establishes test
+coverage. Rerun the failed job after investigating its logs; code changes still
+require the complete local gate before pushing. Repositories that require checks
+by name must require both new job names in place of `clippy + test (OS)`.
+For suspected stale Rust artifacts, a manual CI run can enable
+`fresh_rust_build` to skip Rust build-cache restoration in these six jobs.
+The native FFmpeg cache remains separate. This diagnostic option does not waive
+the local verification gate or authorize CI runs to debug unverified code changes.
+
 Run the repository gate with one command (Python 3.11 or newer):
 
 ```sh
@@ -13,6 +25,11 @@ Each run creates a fresh `target/verification/<timestamp>-<id>/` directory conta
 - `report.md`: results, warnings/errors, ignored tests, tool versions and all PATH matches.
 - `report.json`: the same results with commands, exit codes, durations and test totals.
 - Complete, unfiltered logs for every command, including copied Linux logs.
+
+Linux logs are streamed through `docker exec` into a retained tar archive and
+extracted locally. This reads the same container filesystem as the checks,
+avoiding daemon-side `docker cp` path failures. Collection rejects unsafe archive
+paths, links and corrupt archives; missing logs still fail the gate.
 
 Checks continue after independent failures so the report captures all inconsistencies. Exit status is nonzero for a failed or unavailable check, a version mismatch, warnings/errors even with a zero command exit, or source edits during verification. A compilation-only test build never satisfies the test gate. Existing ignored tests are reported explicitly.
 
@@ -34,6 +51,11 @@ configured CPU rendering environment. Linux runs through
 which starts an isolated D-Bus session, Xvfb and XSETTINGS service. The local
 verifier's Linux component requires a software Vulkan adapter. Native macOS
 execution requires permission to create desktop windows.
+
+The Linux display wrapper selects exactly one Mesa lavapipe `lvp_icd*.json`
+manifest via `VK_DRIVER_FILES`, avoiding probes of unavailable hardware drivers.
+`NOTOIR_VULKAN_ICD_DIR` selects a nonstandard manifest directory; missing or
+ambiguous software manifests fail before the application starts.
 
 ## Prerequisites
 

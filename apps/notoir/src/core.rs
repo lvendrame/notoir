@@ -177,6 +177,8 @@ pub struct AppCore {
     pub workbench: Workbench,
     pub schema: Arc<Schema>,
     pub user_settings: SettingsLayer,
+    /// Rejects configuration reads superseded by newer reads or local writes.
+    pub config_generation: u64,
     pub settings: ResolvedSettings,
     pub commands: CommandRegistry<AppCore>,
     pub keymap: Keymap,
@@ -498,6 +500,7 @@ impl AppCore {
             custom_themes: Vec::new(),
             theme_manager: Default::default(),
             themes_generation: 0,
+            config_generation: 0,
             appearance_dark: true,
             theme_override: opts.theme_override,
             effects: Vec::new(),
@@ -976,6 +979,7 @@ impl AppCore {
     /// Changes a User-scope setting: applies it now and writes the file in
     /// the background.
     pub fn set_user_setting(&mut self, key: &str, value: Option<SettingValue>) {
+        self.config_generation += 1;
         match &value {
             Some(v) => {
                 self.user_settings.set(key, v.clone());
