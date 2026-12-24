@@ -2,8 +2,9 @@
 
 This checklist covers GitHub installer releases. For Microsoft Store MSIX submissions, use
 the [Store submission procedure](microsoft-store.md), including its Store-specific package validation.
-Successful stable GitHub releases also invoke that Store workflow automatically. It requires the
-Store publishing secrets, a green manual CI run on the same commit, and fresh MSIX/native validation.
+Successful stable GitHub releases also invoke that Store workflow automatically. Its gate requires a
+green **manual** CI run (including the native crash suites) on the exact candidate commit, so every
+release uses a manual CI run as its CI evidence; see section 3.
 Store submission failure does not remove the already-published GitHub release; inspect Partner Center
 before retrying. Preview runs and prereleases do not submit Store updates.
 
@@ -13,6 +14,11 @@ require a green CI run. The checks below are a maintainer gate, not an automatic
 
 Run commands from the repository root. Examples use Bash/zsh and the GitHub CLI authenticated for
 `lvendrame/notoir`. Keep the candidate variables in the same terminal throughout the procedure.
+
+Pushing the candidate to `main` starts an automatic CI run, but that run skips the native crash suites
+and does not satisfy the Store gate. For a release, cancel that push run and dispatch one manual CI run
+on the candidate instead (section 3), so the two never run concurrently. Do not repeat successful local
+verification just because publication was requested.
 
 ## What the Release workflow publishes
 
@@ -55,7 +61,12 @@ Check Partner Center for that status. Store failure leaves the GitHub release an
   instructions too: upgrading does not erase old CI caches or artifacts. Remove affected cached build
   output and assess whether exposed credentials need rotation. Never print secrets into release evidence.
 
-## 2. Run local checks
+## 2. Verify the candidate without repeating completed work
+
+Complete the local checks required by [AGENTS.md](../AGENTS.md) for changed code before its candidate
+push. Reuse those results and the automatic CI run when preparing publication; a release request alone
+is not a reason to rerun the full suite, add tests, or change application code. A version bump is needed
+only when the current version is already published. Review its lockfile changes and let its push trigger CI.
 
 Install `cargo-deny` if needed (`cargo install cargo-deny --locked`). Audit dependencies before building
 the candidate, since an advisory can affect build scripts themselves:
@@ -78,8 +89,9 @@ cargo test --workspace
 ```
 
 - [ ] All three code checks pass.
-- [ ] Run the native crash suite in a graphical session. These tests are ignored by ordinary
-  `cargo test --workspace`, so that command alone does not verify crash recovery.
+The native crash checks below are ignored by ordinary `cargo test --workspace` and skipped by push CI.
+The release's manual CI run executes them on all three platforms; running them locally is optional,
+useful when diagnosing a crash-suite failure.
 
 macOS / Windows:
 
@@ -116,23 +128,31 @@ git status --short
 git rev-parse origin/main
 ```
 
-- [ ] `origin/main` equals `candidate_sha`. Start a fresh manual CI run on this candidate:
+- [ ] `origin/main` equals `candidate_sha`.
+- [ ] Cancel the automatic push CI still queued or running on `main`, so it does not compete with the
+  manual run for runners and caches. Give the push run a few seconds to appear first. Cancelling a
+  push run is safe: the manual run below is the release evidence.
+
+```sh
+gh run list --repo lvendrame/notoir --workflow ci.yml --event push --branch main \
+  --json databaseId,status --jq '.[] | select(.status != "completed") | .databaseId' |
+  while read -r run_id; do gh run cancel "$run_id" --repo lvendrame/notoir; done
+```
+
+- [ ] Dispatch one manual CI run on `main` (which is `candidate_sha`) and find its run ID:
 
 ```sh
 gh workflow run ci.yml --repo lvendrame/notoir --ref main
-gh run list --repo lvendrame/notoir --workflow ci.yml --event workflow_dispatch \
-  --commit "$candidate_sha" --limit 5 --json databaseId,headSha,status,conclusion,url
-```
-
-Replace `REPLACE_WITH_NEW_RUN_ID` with the newly dispatched run ID from that output. Inspect and wait for it:
-
-```sh
-ci_run_id=REPLACE_WITH_NEW_RUN_ID
-gh run view "$ci_run_id" --repo lvendrame/notoir --json headSha,event,status,conclusion,jobs
+sleep 10
+ci_run_id="$(gh run list --repo lvendrame/notoir --workflow ci.yml --event workflow_dispatch \
+  --commit "$candidate_sha" --limit 1 --json databaseId --jq '.[0].databaseId')"
+gh run view "$ci_run_id" --repo lvendrame/notoir --json headSha,event,status,url
 gh run watch "$ci_run_id" --repo lvendrame/notoir --exit-status
 ```
 
-- [ ] Its `headSha` is exactly `candidate_sha`, and its event is `workflow_dispatch`.
+If the user supplied a manual CI URL for the candidate, use that run instead of dispatching another.
+
+- [ ] Its `headSha` is exactly `candidate_sha` and its event is `workflow_dispatch`.
 - [ ] The run is **completed**, its conclusion is **success**, and all nine jobs below succeeded:
 
 | Required job | Platform |
@@ -143,10 +163,15 @@ gh run watch "$ci_run_id" --repo lvendrame/notoir --exit-status
 | `clippy + test` | Windows, macOS and Ubuntu (three jobs) |
 | `crash suite` | Windows, macOS and Ubuntu (three jobs) |
 
-A normal push/PR run skips the crash suite. A green push run, an older nightly run, a successful local
-test run, or green test steps in a still-running job do not satisfy this gate. Wait for final job cleanup
-and cache uploads too. Any failure, cancellation, skipped required job or candidate change blocks tagging.
-Fix the cause, commit the fix, and repeat validation on the new SHA.
+These are the jobs [`scripts/store-ci-gate.cjs`](../scripts/store-ci-gate.cjs) checks before Store
+submission; it reads the newest manual run on the candidate, so a later failed manual run invalidates an
+earlier success. An older run on a different SHA, a push run, or green steps in an unfinished job do not
+satisfy the gate. Wait for final job cleanup and cache uploads too.
+
+If a job fails only because of a runner timeout, infrastructure error or a known timing-sensitive test,
+re-run the failed jobs of the same run (`gh run rerun "$ci_run_id" --repo lvendrame/notoir --failed`)
+and watch it again. Any other failure blocks tagging: fix it, verify locally, push a new candidate and
+repeat this section.
 
 ## 4. Check publication credentials
 
@@ -162,19 +187,20 @@ gh variable list --repo lvendrame/notoir
 `NOTOIR_UPDATE_URL` defaults to the latest release's `update.json`.
 
 - [ ] Stable releases require the four [Store publishing secrets](microsoft-store.md#credentials-and-first-access-check).
-  Store packaging, native validation and submission run automatically after GitHub publication.
+  The Store stage is invoked after GitHub publication; its separate gate must pass before packaging,
+  native validation and submission can proceed.
 - [ ] When `WINDOWS_SIGNING_PROVIDER` is unset or `none`, standalone Windows installers remain unsigned.
   If a provider is configured, verify the expected trusted publisher and timestamp after packaging,
   following [Windows signing setup](windows-signing.md).
 
-Publish after candidate CI passes, then verify the generated packages in section 6. A packaging preview
+Publish after the candidate's manual CI passes, then verify the generated packages in section 6. A packaging preview
 (`release.yml` with `publish=false`) or separate Store package run (`store.yml` with `mode=package`) is
 optional for diagnosis. Neither is a publication gate. A preview creates Actions artifacts only; it does
 not create a downloadable GitHub release.
 
 ## 5. Create and push the release tag
 
-- [ ] Record the candidate SHA, version, successful CI URL and smoke-test results
+- [ ] Record the candidate SHA, version, successful manual CI URL and smoke-test results
   in the release preparation notes. Re-run the dependency audit immediately before tagging, especially
   if validation was performed on an earlier day.
 - [ ] After candidate CI and credential checks pass, fetch again, confirm the candidate has not changed and the tag is
@@ -200,8 +226,10 @@ a new version and the same checklist.
 
 ## 6. Verify the published release
 
-- [ ] Wait for the tag-triggered Release run to complete successfully. Confirm it built `candidate_sha`.
-  A pushed tag or a running workflow is not yet a published release.
+- [ ] Wait for the Release workflow's version, packaging and GitHub publishing jobs to complete
+  successfully. Confirm they built `candidate_sha` and that the GitHub release is published.
+  A pushed tag or a running publishing job is not yet a published release. Track Store-stage failures
+  separately; they do not remove GitHub assets that were already published.
 - [ ] Check the GitHub release includes all installers, debug symbols, `SHA256SUMS.txt`, `update.json`
   and `update.json.minisig`, and that their versions match the tag.
 - [ ] Confirm the publishing job verified the minisign signature against `NOTOIR_UPDATE_PUBKEY`.
@@ -226,10 +254,11 @@ a new version and the same checklist.
 
 ## Why candidate CI remains required
 
-The November 2026 releases exposed dependency advisory/yank failures and ignored native crash tests
-that ordinary workspace tests did not detect. A fresh dependency audit and exact-commit manual CI run,
-including all crash jobs, precede tagging. Installer generation and Store validation are checked after
-publication; separate preview workflows are optional.
+Dependency advisory/yank failures and platform-specific compilation issues make exact-commit CI
+necessary. A stable tag publishes GitHub installers and then submits to the Microsoft Store, whose gate
+accepts only a green manual CI run with the native crash suites. One manual run on the candidate (with
+the push run cancelled) therefore covers both stages without duplicate CI. Keep the dependency audit
+current and verify generated installers after publication; preview workflows remain optional.
 
 ## Bundled media runtime
 
