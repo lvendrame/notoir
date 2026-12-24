@@ -1,5 +1,7 @@
 """Expected fixture diagnostics never waive unknown native/compiler diagnostics."""
 import importlib.util
+import contextlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -21,6 +23,36 @@ def event(target, level, message):
 
 
 class CrashDiagnosticsTests(unittest.TestCase):
+    def test_cached_artifact_parent_runs_all_cases(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary) / "crash-artifacts"
+            parent.mkdir()
+            old = parent / "old.log"
+            old.write_text("previous run")
+            old.unlink()  # Rust cache cleanup removes files but leaves directories.
+            def run(case, directory, *args):
+                log = directory / f"{case}.log"
+                log.write_text("fresh fixture output")
+                return dict(case=case, log=str(log), exit_code=0, passed=True,
+                            expected_diagnostics=[], unexpected_diagnostics=[])
+            for attempt in (1, 2):
+                output = parent / f"123-{attempt}"
+                with mock.patch.object(crash, "run_case", side_effect=run) as cases, contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(crash.main(["--output", str(output)]), 0)
+                self.assertEqual(cases.call_count, 3)
+                self.assertTrue(json.loads((output / "report.json").read_text())["passed"])
+            self.assertTrue((parent / "123-1/report.json").is_file())
+
+    def test_cached_results_are_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            old = output / "report.json"
+            old.write_text("previous results")
+            with mock.patch.object(crash, "run_case") as cases, self.assertRaises(FileExistsError):
+                crash.main(["--output", str(output)])
+            cases.assert_not_called()
+            self.assertEqual(old.read_text(), "previous results")
+
     def corruption(self):
         return event("notoir_storage::state_db", "ERROR", crash.CORRUPTION)
 

@@ -120,17 +120,17 @@ jobs:
         run: python -m unittest discover -s scripts/tests -p test_crash_suite.py -v
       - name: Crash suite
         if: runner.os == 'Linux'
-        run: bash scripts/linux-display.sh python3 scripts/crash-suite.py --software-renderer --output target/crash-artifacts
+        run: bash scripts/linux-display.sh python3 scripts/crash-suite.py --software-renderer --output target/crash-artifacts/${{ github.run_id }}-${{ github.run_attempt }}
       - name: Crash suite
         if: runner.os == 'Windows'
-        run: python scripts/crash-suite.py --software-renderer --output target/crash-artifacts
+        run: python scripts/crash-suite.py --software-renderer --output target/crash-artifacts/${{ github.run_id }}-${{ github.run_attempt }}
       - name: Crash suite
         if: runner.os == 'macOS'
-        run: python3 scripts/crash-suite.py --output target/crash-artifacts
+        run: python3 scripts/crash-suite.py --output target/crash-artifacts/${{ github.run_id }}-${{ github.run_attempt }}
       - name: Retain full crash logs and diagnostic assertions
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: crash-diagnostics-${{ matrix.os }}
-          path: target/crash-artifacts
+          path: target/crash-artifacts/${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
